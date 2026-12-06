@@ -108,7 +108,7 @@ interface AuthenticationHandler<A> {
 | `PATCH /path` merge-patch body (`If-Match`) | `200` + value + new `ETag`, `404` if missing |
 | `DELETE /path` (`If-Match`) | `204` |
 
-The `ETag` is the rev, URI-encoded and quoted. Errors return `{ "error": { "code", "message" } }` with status `400 bad_request`, `401 unauthorized`, `403 forbidden`, `404 not_found`, `405 method_not_allowed`, `412 conflict`, `413 payload_too_large` or `500 internal`.
+The `ETag` is the rev, URI-encoded and quoted. Errors return `{ "error": { "code", "message" } }` with status `400 bad_request`, `401 unauthorized`, `403 forbidden`, `404 not_found`, `405 method_not_allowed`, `412 conflict`, `413 payload_too_large`, `500 internal`, or, for records served by a [client handler](#client-handlers), `503 unavailable` and `504 timeout`.
 
 ## WebSocket
 
@@ -132,7 +132,10 @@ Connect to `/ws` (configurable with `wsPath`). By default every message is JSON,
 // pushed to subscribers
 { "type": "update", "path": "/users/1", "value": { "name": "Ada" }, "rev": "9" }
 { "type": "update", "path": "/users/1", "value": null, "rev": null }      // deleted
+{ "type": "end", "path": "/users/1", "error": { "code": "unavailable", "message": "…" } } // subscription ended
 ```
+
+[Client handlers](#client-handlers) add `register`/`unregister` requests and `call`, `result` and `change` messages.
 
 - Pushes use the canonical path, returned in the `sub` reply: query string dropped, trailing slash removed, segments consistently percent-encoded.
 - Each rev is delivered at most once per subscriber, so a write that the server publishes and the handler's `watch` also reports arrives only once.
@@ -158,18 +161,50 @@ The same operations are available in a binary encoding: each message is a Messag
 | | `[4 DELETE, id, path, rev?]` |
 | | `[5 SUB, id, path, rev?]` |
 | | `[6 UNSUB, id, path]` |
+| | `[7 REGISTER, id, pattern]`, `[8 UNREGISTER, id, pattern]` |
+| | `[9 RESULT, callId, value, rev]`, `[10 RESULT_ERROR, callId, code, message]` |
+| | `[11 CHANGE, path, value, rev]` |
 | server → client | `[16 REPLY, id, value, rev, flags, path]`: flags bit 0 = unchanged |
 | | `[17 ERROR, id, code, message]` |
 | | `[18 UPDATE, path, value, rev]`: value and rev nil = deleted |
+| | `[19 CALL, callId, op, pattern, path, params, query, rev, value]` |
+| | `[20 END, path, code, message]` |
 
 - Record values are MessagePack values, so binary data (`Buffer`/`Uint8Array`) survives the round trip. Handlers that store JSON, like the sqlite handler, still need JSON-compatible values.
 - On TCP, when the server has an `AuthenticationHandler`, the first frame must be `AUTH`. Frames sent right behind it are held until it succeeds. A failed `AUTH`, or any other frame first, gets an `ERROR` and the connection is closed. Without an auth handler, `AUTH` is optional.
 - On TCP, an oversized frame (over `bodyLimit`) or undecodable MessagePack is answered with an `ERROR`, and the connection is closed because the stream can't be resynchronized. Request-level errors leave the connection open.
 - Both ends of a TCP connection batch all frames written in the same tick into one socket write. Each update is encoded once and the same bytes go to every subscriber.
 
+## Client handlers
+
+A connected client (WebSocket or TCP) can register itself as the record handler for a route pattern. The server then forwards requests and subscriptions for matching paths to it, and every other client, HTTP included, uses those records exactly like server-side ones.
+
+```ts
+const provider = await TcpClient.connect({ port: 4000 })
+await provider.register('/weather/:city', {
+  get: async (ctx) => ({ value: await fetchWeather(ctx.params.city), rev: String(Date.now()) }),
+  watch: (ctx, emit) => {
+    const timer = setInterval(async () => emit({ value: await fetchWeather(ctx.params.city), rev: String(Date.now()) }), 60_000)
+    return () => clearInterval(timer)
+  },
+})
+```
+
+- **Contract:** a `ClientRecordHandler` has the `RecordHandler` shape: `get(ctx)` and optional `put`, `patch`, `delete` and `watch`, sync or async. `ctx` has `op`, `pattern`, `path`, `params`, `query` and the caller's `rev`. Throw a `RecordError`, such as `ConflictError` from `@records/client`, to answer with that code. Any other error becomes `internal`, and a missing `put` or `delete` becomes `method_not_allowed`. Without `patch` the client does get, merge patch, then put.
+- **Watch:** the server calls `watch` when a path gets its first subscriber, and the returned function when the last one leaves. Changes passed to `emit` reach subscribers, deduplicated by rev, like a server-side handler's. Without `watch`, subscribers only see writes made through the server.
+- **Several clients per pattern:** any number of clients may register the same pattern. Requests and watches are spread across them round-robin.
+- **When a client goes away** (disconnect or `unregister`):
+  - its in-flight calls fail with `unavailable`, and in-flight gets are retried once on another client;
+  - subscriptions it was watching end with an `end` message (`client.on('end', …)`), and subscribers can subscribe again;
+  - when the last client leaves, the route is removed and its paths are `not_found`.
+- **Timeouts:** a call that gets no answer within `callTimeout` (a `createServer` option, default 10 s) fails with `timeout`.
+- **Conflicts and auth:** a pattern served by the server itself (`server.route`) can't be registered (`conflict`), and vice versa. `authorize` sees registrations as `op: 'register'`, with the pattern as `ctx.path`.
+
+On the wire, a registered client receives `{ "type": "call", "id", "op", "pattern", "path", "params", "query", "rev", "value" }` (op is get/put/patch/delete/watch, or unwatch with `id: null` and no answer). It answers with `{ "type": "result", "id", "ok": true, "value", "rev" }` or `{ "type": "result", "id", "ok": false, "error": { "code", "message" } }`, and reports watched changes with `{ "type": "change", "path", "value", "rev" }`.
+
 ## Clients
 
-`@records/client` has two clients with the same API: `get`, `put`, `patch`, `delete`, `sub`, `unsub` and the general `request(op, path, { rev, value })`. Each returns the reply (`{ value, rev, unchanged?, path? }`) or rejects with a `RequestError` whose `code` is the protocol error code. Requests are pipelined and matched by id. `on('update', …)` receives subscription updates and `on('close', …)` connection loss, which also rejects pending requests.
+`@records/client` has two clients with the same API: `get`, `put`, `patch`, `delete`, `sub`, `unsub` and the general `request(op, path, { rev, value })`. Each returns the reply (`{ value, rev, unchanged?, path? }`) or rejects with a `RequestError` whose `code` is the protocol error code. Requests are pipelined and matched by id. `on('update', …)` receives subscription updates, `on('end', …)` subscriptions that ended, and `on('close', …)` connection loss, which also rejects pending requests. `register(pattern, handler)` and `unregister(pattern)` make the client a [client handler](#client-handlers).
 
 ```ts
 import { TcpClient, WebSocketClient } from '@records/client'
@@ -199,7 +234,7 @@ npm run bench:realtime # WebSocket (JSON, msgpack) vs TCP: requests and subscrip
 |---|---|
 | `bench/micro.ts` | Path normalization and route lookup, merge patch, `Hub.publish` fan-out to 1/100/10k subscribers, memory and sqlite handler get/put, and `server.execute` with and without `authorize`. No network. |
 | `bench/http.ts` | GET (200, 304, with bearer auth), PUT and PATCH against the memory and sqlite handlers. |
-| `bench/realtime.ts` | Runs every scenario over JSON WebSocket (`ws`), binary WebSocket (`ws-msgpack`) and TCP (`tcp`), then prints a side-by-side comparison. **Requests**: get/put/sub+unsub ops/s with several requests in flight per connection. **Fan-out**: one writer and N subscribers, each on its own connection. It measures write-to-delivery latency at a fixed write rate, and delivery throughput with the writer at full speed. |
+| `bench/realtime.ts` | Runs every scenario over JSON WebSocket (`ws`), binary WebSocket (`ws-msgpack`) and TCP (`tcp`), then prints a side-by-side comparison. **Requests**: get/put/sub+unsub ops/s with several requests in flight per connection, including get and put via a client handler served by [`bench/provider.ts`](bench/provider.ts) in its own process (its CPU is the `handler cpu` column). **Fan-out**: one writer and N subscribers, each on its own connection. It measures write-to-delivery latency at a fixed write rate, and delivery throughput with the writer at full speed. |
 
 The load benchmarks start [`bench/server.ts`](bench/server.ts) in a child process, with a memory route at `/mem/:id` and a sqlite route (WAL, file in a temp directory) at `/sql/:id`. That way the load generator and the server don't share an event loop. Latencies are recorded per request with sub-millisecond resolution. autocannon's own histogram only has whole milliseconds and skips 304s.
 

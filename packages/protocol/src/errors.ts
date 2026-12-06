@@ -61,3 +61,35 @@ export function toRecordError(err: unknown): RecordError {
   if (err instanceof RecordError) return err
   return new RecordError('internal', 500, 'Internal server error')
 }
+
+/** No client handler is available to serve the request (it disconnected). */
+export class UnavailableError extends RecordError {
+  constructor(message = 'Handler unavailable') {
+    super('unavailable', 503, message)
+  }
+}
+
+/** A client handler didn't answer in time. */
+export class TimeoutError extends RecordError {
+  constructor(message = 'Handler timed out') {
+    super('timeout', 504, message)
+  }
+}
+
+const ERRORS: Record<string, new (message?: string) => RecordError> = {
+  bad_request: BadRequestError,
+  unauthorized: UnauthorizedError,
+  forbidden: ForbiddenError,
+  not_found: NotFoundError,
+  method_not_allowed: MethodNotAllowedError,
+  conflict: ConflictError,
+  payload_too_large: PayloadTooLargeError,
+  unavailable: UnavailableError,
+  timeout: TimeoutError,
+}
+
+/** Rebuild an error received over the wire, as the matching class when the code is known. */
+export function errorFromCode(code: string, message: string): RecordError {
+  const ErrorClass = ERRORS[code]
+  return ErrorClass ? new ErrorClass(message) : new RecordError(code, 500, message)
+}

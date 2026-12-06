@@ -4,14 +4,11 @@ import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import type { Duplex } from 'node:stream'
 
-export interface ServerProcess {
+export interface ServerProcess extends ChildProcess {
   /** HTTP and WebSocket address, `127.0.0.1:<port>`. */
   host: string
   /** Port of the binary TCP protocol. */
   tcpPort: number
-  /** CPU time the server process has used so far, in ms (Linux only, NaN elsewhere). */
-  cpuTime(): number
-  close(): Promise<void>
 }
 
 // /proc/<pid>/stat reports CPU time in clock ticks; Linux uses 100 per second.
@@ -34,23 +31,27 @@ export function ownCpuTime(): number {
   return (user + system) / 1000
 }
 
-/** Start `bench/server.ts` in a child process and wait until it listens. */
-export async function startServer(args: string[] = []): Promise<ServerProcess> {
-  const child = spawn(process.execPath, [new URL('./server.ts', import.meta.url).pathname, ...args], {
+export interface ChildProcess {
+  /** CPU time the process has used so far, in ms (Linux only, NaN elsewhere). */
+  cpuTime(): number
+  close(): Promise<void>
+}
+
+/** Run a script from bench/ in a child process and wait for the JSON line it prints when ready. */
+async function spawnScript<T>(script: string, args: string[]): Promise<ChildProcess & { ready: T }> {
+  const child = spawn(process.execPath, [new URL(script, import.meta.url).pathname, ...args], {
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   const lines = createInterface({ input: child.stdout })
   const [line] = (await Promise.race([
     once(lines, 'line'),
     once(child, 'exit').then(([code]) => {
-      throw new Error(`Benchmark server exited with code ${code}`)
+      throw new Error(`${script} exited with code ${code}`)
     }),
   ])) as [string]
-  const { port, tcpPort } = JSON.parse(line) as { port: number; tcpPort: number }
 
   return {
-    host: `127.0.0.1:${port}`,
-    tcpPort,
+    ready: JSON.parse(line) as T,
     cpuTime: () => processCpuTime(child.pid),
     async close() {
       if (child.exitCode !== null) return
@@ -58,6 +59,17 @@ export async function startServer(args: string[] = []): Promise<ServerProcess> {
       await once(child, 'exit')
     },
   }
+}
+
+/** Start `bench/server.ts` in a child process and wait until it listens. */
+export async function startServer(args: string[] = []): Promise<ServerProcess> {
+  const child = await spawnScript<{ port: number; tcpPort: number }>('./server.ts', args)
+  return { ...child, host: `127.0.0.1:${child.ready.port}`, tcpPort: child.ready.tcpPort }
+}
+
+/** Start `bench/provider.ts`, a client handler for `/remote/:id`, connected to the server over TCP. */
+export function startProvider(server: ServerProcess): Promise<ChildProcess> {
+  return spawnScript('./provider.ts', ['--port', String(server.tcpPort)])
 }
 
 /** Percentile of an ascending sorted array (nearest rank). */

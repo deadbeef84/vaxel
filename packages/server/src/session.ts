@@ -1,9 +1,22 @@
-import { BadRequestError, toRecordError, type ErrorReply, type Message, type Reply, type Request } from '@records/protocol'
+import {
+  BadRequestError,
+  errorFromCode,
+  TimeoutError,
+  toRecordError,
+  UnavailableError,
+  type Call,
+  type ErrorReply,
+  type Message,
+  type Reply,
+  type Request,
+  type Rev,
+} from '@records/protocol'
 import type { Subscriber } from './hub.ts'
 import { normalizePath } from './path.ts'
 import type { RecordServer } from './server.ts'
+import type { Entry } from './types.ts'
 
-const OPS = new Set<string>(['get', 'put', 'patch', 'delete', 'sub', 'unsub'])
+const OPS = new Set<string>(['get', 'put', 'patch', 'delete', 'sub', 'unsub', 'register', 'unregister'])
 
 export function validateRequest(msg: unknown): Request {
   if (typeof msg !== 'object' || msg === null) throw new BadRequestError('Message must be an object')
@@ -20,9 +33,24 @@ export function errorReply(id: unknown, err: unknown): ErrorReply {
   return { id, ok: false, error: { code: error.code, message: error.message } }
 }
 
+/** What a client handler answered: the record's value and rev (rev null = no record). */
+export interface CallResult {
+  value: unknown
+  rev: Rev | null
+}
+
+type CallMessage = Omit<Call, 'type' | 'id'>
+
+interface PendingCall {
+  resolve: (result: CallResult) => void
+  reject: (error: Error) => void
+  timer: NodeJS.Timeout
+}
+
 /**
  * One authenticated client connection, independent of the transport: runs
- * requests against the server and tracks the connection's subscriptions.
+ * requests against the server, tracks the connection's subscriptions, and,
+ * when the client registered handlers, carries calls to it and its answers back.
  */
 export class Session {
   readonly #server: RecordServer
@@ -31,16 +59,30 @@ export class Session {
   readonly #controller = new AbortController()
   readonly #subscriptions = new Set<string>()
   readonly #subscriber: Subscriber
+  #nextCallId = 1
+  readonly #calls = new Map<number, PendingCall>()
+  /** Paths this client handler watches, to the emit function of their topic. */
+  readonly #watches = new Map<string, (entry: Entry | null) => void>()
 
   constructor(server: RecordServer, auth: unknown, send: (message: Message) => void) {
     this.#server = server
     this.#auth = auth
     this.#send = send
-    this.#subscriber = { send }
+    this.#subscriber = {
+      send,
+      end: (path, error) => {
+        this.#subscriptions.delete(path)
+        send({ type: 'end', path, error: { code: error.code, message: error.message } })
+      },
+    }
   }
 
-  /** Validate and run one decoded request; the reply (or error) goes to `send`. */
+  /** Validate and run one decoded client message; replies (or errors) go to `send`. */
   async handle(raw: unknown): Promise<void> {
+    const type = (raw as { type?: unknown } | null)?.type
+    if (type === 'result') return this.#onResult(raw as Record<string, unknown>)
+    if (type === 'change') return this.#onChange(raw as Record<string, unknown>)
+
     // Pick up the id before validating so error replies can be correlated.
     const id = (raw as { id?: unknown } | null)?.id ?? null
     try {
@@ -52,10 +94,67 @@ export class Session {
     }
   }
 
+  /** Ask this client's handler to run a call; resolves with its result. */
+  call(message: CallMessage): Promise<CallResult> {
+    if (this.#controller.signal.aborted) return Promise.reject(new UnavailableError())
+    const id = this.#nextCallId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#calls.delete(id)
+        reject(new TimeoutError(`Client handler for ${message.pattern} didn't answer ${message.op} in time`))
+      }, this.#server.options.callTimeout)
+      timer.unref()
+      this.#calls.set(id, { resolve, reject, timer })
+      this.#send({ type: 'call', id, ...message })
+    })
+  }
+
+  /** Send a call that has no answer (unwatch). */
+  notify(message: CallMessage): void {
+    if (!this.#controller.signal.aborted) this.#send({ type: 'call', id: null, ...message })
+  }
+
+  /** Route this client's changes for `path` to `emit`. */
+  watchPath(path: string, emit: (entry: Entry | null) => void): void {
+    this.#watches.set(path, emit)
+  }
+
+  unwatchPath(path: string): void {
+    this.#watches.delete(path)
+  }
+
   close(): void {
     this.#controller.abort()
     for (const path of this.#subscriptions) this.#server.hub.unsubscribe(path, this.#subscriber)
     this.#subscriptions.clear()
+
+    const error = new UnavailableError('The client handling this record went away')
+    for (const { reject, timer } of this.#calls.values()) {
+      clearTimeout(timer)
+      reject(error)
+    }
+    this.#calls.clear()
+    this.#server.dropProvider(this)
+    this.#watches.clear()
+  }
+
+  #onResult(msg: Record<string, unknown>): void {
+    const pending = typeof msg.id === 'number' ? this.#calls.get(msg.id) : undefined
+    if (!pending) return
+    this.#calls.delete(msg.id as number)
+    clearTimeout(pending.timer)
+    if (msg.ok === true) {
+      pending.resolve({ value: msg.value ?? null, rev: typeof msg.rev === 'string' ? msg.rev : null })
+    } else {
+      const error = msg.error as { code?: unknown; message?: unknown } | undefined
+      pending.reject(errorFromCode(String(error?.code ?? 'internal'), String(error?.message ?? 'Client handler failed')))
+    }
+  }
+
+  #onChange(msg: Record<string, unknown>): void {
+    const emit = typeof msg.path === 'string' ? this.#watches.get(msg.path) : undefined
+    if (!emit) return
+    emit(typeof msg.rev === 'string' ? { value: msg.value ?? null, rev: msg.rev } : null)
   }
 
   async #run(id: unknown, msg: Request): Promise<Reply | undefined> {
@@ -89,6 +188,15 @@ export class Session {
         server.unsubscribe(path, this.#subscriber)
         this.#subscriptions.delete(path)
         return { id, ok: true, path }
+      }
+      case 'register': {
+        await server.registerRemote(msg.path, this, auth, signal)
+        if (signal.aborted) server.unregisterRemote(msg.path, this)
+        return { id, ok: true, path: msg.path }
+      }
+      case 'unregister': {
+        server.unregisterRemote(msg.path, this)
+        return { id, ok: true, path: msg.path }
       }
     }
   }

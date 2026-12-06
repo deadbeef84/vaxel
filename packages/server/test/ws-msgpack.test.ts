@@ -30,8 +30,8 @@ class BinaryClient {
     this.ws.on('message', (data: Buffer, isBinary) => {
       assert.equal(isBinary, true)
       const message = fromWire(decode(data))
-      if ('type' in message) this.updates.push(message)
-      else this.replies.set(message.id, message)
+      if (!('type' in message)) this.replies.set(message.id, message)
+      else if (message.type === 'update') this.updates.push(message)
     })
   }
 

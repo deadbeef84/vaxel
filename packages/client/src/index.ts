@@ -1,4 +1,12 @@
-export { BaseClient, RequestError, type RequestOptions } from './base.ts'
+export { BaseClient, RequestError, type CallContext, type ClientRecordHandler, type RequestOptions } from './base.ts'
 export { TcpClient, type TcpClientOptions } from './tcp-client.ts'
 export { WebSocketClient, type WebSocketClientOptions } from './ws-client.ts'
-export type { Message, Reply, RequestOp, Rev, Update } from '@records/protocol'
+export {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  MethodNotAllowedError,
+  NotFoundError,
+  RecordError,
+} from '@records/protocol'
+export type { End, Entry, Message, Reply, RequestOp, Rev, Update } from '@records/protocol'

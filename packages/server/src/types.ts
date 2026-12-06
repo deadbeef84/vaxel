@@ -1,14 +1,10 @@
 import type { IncomingHttpHeaders } from 'node:http'
-import type { Rev, Update } from '@records/protocol'
+import type { Entry, RecordError, Rev, Update } from '@records/protocol'
 
-export type { Rev, Update }
+export type { Entry, Rev, Update }
 
-export interface Entry<T = unknown> {
-  value: T
-  rev: Rev
-}
-
-export type Op = 'get' | 'put' | 'patch' | 'delete' | 'sub'
+/** `register` is a client registering a handler; its context's `path` is the route pattern. */
+export type Op = 'get' | 'put' | 'patch' | 'delete' | 'sub' | 'register'
 
 export interface Context<A = unknown> {
   op: Op
@@ -54,6 +50,10 @@ export interface RecordHandler<T = unknown> {
   patch?(ctx: Context, patch: unknown): Promise<Entry<T>>
   /** Same rev semantics as `put`. */
   delete?(ctx: Context): Promise<void>
-  /** Report changes made outside the server. Emit `null` when the record is deleted. */
-  watch?(ctx: Context, emit: (entry: Entry<T> | null) => void): Unwatch | Promise<Unwatch>
+  /**
+   * Report changes made outside the server. Emit `null` when the record is
+   * deleted. Call `end` if changes can no longer be reported: every
+   * subscriber is told and the subscription ends.
+   */
+  watch?(ctx: Context, emit: (entry: Entry<T> | null) => void, end: (error: RecordError) => void): Unwatch | Promise<Unwatch>
 }

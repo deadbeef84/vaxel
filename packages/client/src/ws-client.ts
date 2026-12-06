@@ -1,5 +1,5 @@
-import { decode, encode, fromWire, OP_CODES, WS_SUBPROTOCOL, type Message, type RequestOp } from '@records/protocol'
-import { BaseClient, type RequestOptions } from './base.ts'
+import { decode, encode, fromWire, toClientWire, WS_SUBPROTOCOL, type ClientMessage, type Message } from '@records/protocol'
+import { BaseClient } from './base.ts'
 
 export interface WebSocketClientOptions {
   /** Server WebSocket URL, e.g. `ws://localhost:3000/ws`. */
@@ -70,12 +70,13 @@ export class WebSocketClient extends BaseClient {
     this.ws.close()
   }
 
-  protected transmit(id: number, op: RequestOp, path: string, options: RequestOptions): void {
+  protected sendMessage(message: ClientMessage): void {
+    if (this.ws.readyState !== this.ws.OPEN) return
     if (this.#binary) {
       // msgpackr never encodes into a SharedArrayBuffer.
-      this.ws.send(encode([OP_CODES[op], id, path, options.rev ?? null, options.value ?? null]) as Uint8Array<ArrayBuffer>)
+      this.ws.send(encode(toClientWire(message)) as Uint8Array<ArrayBuffer>)
     } else {
-      this.ws.send(JSON.stringify({ id, op, path, rev: options.rev, value: options.value }))
+      this.ws.send(JSON.stringify(message))
     }
   }
 }

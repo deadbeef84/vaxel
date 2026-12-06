@@ -1,4 +1,19 @@
-import type { Message, Reply, RequestOp, Rev, Update } from '@records/protocol'
+import {
+  ConflictError,
+  mergePatch,
+  MethodNotAllowedError,
+  NotFoundError,
+  toRecordError,
+  type Call,
+  type ClientMessage,
+  type End,
+  type Entry,
+  type Message,
+  type Reply,
+  type RequestOp,
+  type Rev,
+  type Update,
+} from '@records/protocol'
 
 export interface RequestOptions {
   /** Rev the client holds: "unchanged" for get/sub, a precondition for writes. */
@@ -17,21 +32,55 @@ export class RequestError extends Error {
   }
 }
 
+/** What a client handler is asked to do, for a path matching its registered pattern. */
+export interface CallContext {
+  op: 'get' | 'put' | 'patch' | 'delete' | 'watch'
+  pattern: string
+  path: string
+  params: Record<string, string | undefined>
+  query: Record<string, string>
+  /** For writes: the rev the writer expects; throw ConflictError if it is stale. */
+  rev?: Rev
+}
+
+type MaybePromise<T> = T | Promise<T>
+
+/**
+ * A record handler that runs in the client, registered with `register()`.
+ * Same contract as the server's RecordHandler; throw a RecordError (e.g.
+ * ConflictError, from @records/protocol) to answer with that error code.
+ */
+export interface ClientRecordHandler<T = unknown> {
+  /** `null` means the record does not exist. */
+  get(ctx: CallContext): MaybePromise<Entry<T> | null>
+  put?(ctx: CallContext, value: T): MaybePromise<Entry<T>>
+  /** Optional: without it the client does get + JSON merge patch + put. */
+  patch?(ctx: CallContext, patch: unknown): MaybePromise<Entry<T>>
+  delete?(ctx: CallContext): MaybePromise<void>
+  /** Called when the path gets its first subscriber; report changes with `emit` until the returned function is called. */
+  watch?(ctx: CallContext, emit: (entry: Entry<T> | null) => void): MaybePromise<() => void>
+}
+
 interface Events {
   update: (update: Update) => void
+  /** A subscription ended, e.g. because the client handling it went away. */
+  end: (end: End) => void
   close: () => void
 }
 
 /**
- * Transport-independent client logic: request ids, pending replies and
- * update listeners. Subclasses only send requests and feed back decoded
- * messages. No Node APIs here, so it also runs in browsers.
+ * Transport-independent client logic: request ids, pending replies, update
+ * listeners and registered handlers. Subclasses only send messages and feed
+ * back decoded ones. No Node APIs here, so it also runs in browsers.
  */
 export abstract class BaseClient {
   #nextId = 1
   #closed = false
   readonly #pending = new Map<number, { resolve: (reply: Reply) => void; reject: (err: Error) => void }>()
-  readonly #listeners: { [E in keyof Events]: Set<Events[E]> } = { update: new Set(), close: new Set() }
+  readonly #listeners: { [E in keyof Events]: Set<Events[E]> } = { update: new Set(), end: new Set(), close: new Set() }
+  readonly #handlers = new Map<string, ClientRecordHandler<any>>()
+  /** Active watches by path. */
+  readonly #watches = new Map<string, { pattern: string; unwatch: () => void }>()
 
   on<E extends keyof Events>(event: E, listener: Events[E]): this {
     this.#listeners[event].add(listener)
@@ -45,7 +94,7 @@ export abstract class BaseClient {
 
   /** Send a request. Resolves with the reply, rejects with RequestError on an error reply. */
   request(op: RequestOp, path: string, options: RequestOptions = {}): Promise<Reply> {
-    return this.call((id) => this.transmit(id, op, path, options))
+    return this.call((id) => this.sendMessage({ id, op, path, rev: options.rev, value: options.value }))
   }
 
   get(path: string, rev?: Rev) {
@@ -73,10 +122,35 @@ export abstract class BaseClient {
     return this.request('unsub', path)
   }
 
+  /**
+   * Serve records matching `pattern` (a route pattern like `/weather/:city`)
+   * from this client. Other clients registering the same pattern share the load.
+   */
+  async register<T>(pattern: string, handler: ClientRecordHandler<T>): Promise<void> {
+    // Calls can arrive as soon as the server has registered us, before the reply.
+    this.#handlers.set(pattern, handler)
+    try {
+      await this.request('register', pattern)
+    } catch (err) {
+      if (this.#handlers.get(pattern) === handler) this.#handlers.delete(pattern)
+      throw err
+    }
+  }
+
+  async unregister(pattern: string): Promise<void> {
+    await this.request('unregister', pattern)
+    this.#handlers.delete(pattern)
+    for (const [path, watch] of this.#watches) {
+      if (watch.pattern !== pattern) continue
+      this.#watches.delete(path)
+      watch.unwatch()
+    }
+  }
+
   abstract close(): void
 
-  /** Send one request with the given id. */
-  protected abstract transmit(id: number, op: RequestOp, path: string, options: RequestOptions): void
+  /** Send one message to the server. */
+  protected abstract sendMessage(message: ClientMessage): void
 
   /** Allocate an id, register the pending reply, and let `send` write the request. */
   protected call(send: (id: number) => void): Promise<Reply> {
@@ -91,8 +165,17 @@ export abstract class BaseClient {
   /** Dispatch a decoded server message. */
   protected receive(message: Message): void {
     if ('type' in message) {
-      for (const listener of this.#listeners.update) listener(message)
-      return
+      switch (message.type) {
+        case 'update':
+          for (const listener of this.#listeners.update) listener(message)
+          return
+        case 'end':
+          for (const listener of this.#listeners.end) listener(message)
+          return
+        case 'call':
+          void this.#onCall(message)
+          return
+      }
     }
     const pending = this.#pending.get(message.id as number)
     if (!pending) return
@@ -101,13 +184,82 @@ export abstract class BaseClient {
     else pending.reject(new RequestError(message.error.code, message.error.message))
   }
 
-  /** The connection is gone: fail pending requests and emit `close`. */
+  /** The connection is gone: fail pending requests, stop watches and emit `close`. */
   protected closed(): void {
     if (this.#closed) return
     this.#closed = true
     const err = new Error('Connection closed')
     for (const { reject } of this.#pending.values()) reject(err)
     this.#pending.clear()
+    for (const { unwatch } of this.#watches.values()) unwatch()
+    this.#watches.clear()
+    this.#handlers.clear()
     for (const listener of this.#listeners.close) listener()
   }
+
+  async #onCall(call: Call): Promise<void> {
+    if (call.op === 'unwatch') {
+      const watch = this.#watches.get(call.path)
+      this.#watches.delete(call.path)
+      watch?.unwatch()
+      return
+    }
+    if (call.id === null) return
+    const id = call.id
+
+    try {
+      const handler = this.#handlers.get(call.pattern)
+      if (!handler) throw new NotFoundError(`No handler registered for ${call.pattern}`)
+      const ctx: CallContext = {
+        op: call.op,
+        pattern: call.pattern,
+        path: call.path,
+        params: call.params,
+        query: call.query,
+        rev: call.rev ?? undefined,
+      }
+
+      let entry: Entry | null = null
+      switch (call.op) {
+        case 'get':
+          entry = await handler.get(ctx)
+          break
+        case 'put':
+          if (!handler.put) throw new MethodNotAllowedError()
+          entry = await handler.put(ctx, call.value)
+          break
+        case 'patch':
+          entry = handler.patch ? await handler.patch(ctx, call.value) : await patchFallback(handler, ctx, call.value)
+          break
+        case 'delete':
+          if (!handler.delete) throw new MethodNotAllowedError()
+          await handler.delete(ctx)
+          break
+        case 'watch':
+          if (handler.watch) {
+            const path = call.path
+            const unwatch = await handler.watch(ctx, (changed) => {
+              if (this.#watches.has(path)) {
+                this.sendMessage({ type: 'change', path, value: changed?.value ?? null, rev: changed?.rev ?? null })
+              }
+            })
+            this.#watches.set(path, { pattern: call.pattern, unwatch })
+          }
+          break
+      }
+      this.sendMessage({ type: 'result', id, ok: true, value: entry?.value ?? null, rev: entry?.rev ?? null })
+    } catch (err) {
+      const error = toRecordError(err)
+      if (error.status === 500) console.error(err)
+      this.sendMessage({ type: 'result', id, ok: false, error: { code: error.code, message: error.message } })
+    }
+  }
+}
+
+async function patchFallback(handler: ClientRecordHandler, ctx: CallContext, patch: unknown): Promise<Entry> {
+  if (!handler.put) throw new MethodNotAllowedError()
+  const current = await handler.get({ ...ctx, op: 'get' })
+  if (!current) throw new NotFoundError()
+  if (ctx.rev !== undefined && ctx.rev !== current.rev) throw new ConflictError()
+  return handler.put({ ...ctx, op: 'put', rev: current.rev }, mergePatch(current.value, patch))
 }

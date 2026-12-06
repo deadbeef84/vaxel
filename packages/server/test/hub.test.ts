@@ -11,7 +11,7 @@ test('every subscriber of a publish receives the same Update object', async () =
   const hub = new Hub()
   const handler = { get: async () => null }
   const received: Update[][] = [[], [], []]
-  const subscribers: Subscriber[] = received.map((list) => ({ send: (u) => list.push(u) }))
+  const subscribers: Subscriber[] = received.map((list) => ({ send: (u) => list.push(u), end: () => {} }))
   for (const s of subscribers) await hub.subscribe(ctx('/r'), handler, s)
 
   hub.publish('/r', { value: { n: 1 }, rev: '1' })
@@ -28,7 +28,7 @@ test('every subscriber of a publish receives the same Update object', async () =
 test('a rev already delivered to a subscriber is not sent again', async () => {
   const hub = new Hub()
   const updates: Update[] = []
-  await hub.subscribe(ctx('/r'), { get: async () => ({ value: 0, rev: '0' }) }, { send: (u) => updates.push(u) })
+  await hub.subscribe(ctx('/r'), { get: async () => ({ value: 0, rev: '0' }) }, { send: (u) => updates.push(u), end: () => {} })
   hub.publish('/r', { value: 0, rev: '0' })
   hub.publish('/r', { value: 1, rev: '1' })
   hub.publish('/r', { value: 1, rev: '1' })

@@ -1,20 +1,23 @@
 export { createServer, RecordServer, type ServerOptions, type ExecuteOptions, type ExecuteResult } from './server.ts'
 export { Hub, type Subscriber } from './hub.ts'
-export { mergePatch } from './merge-patch.ts'
 export { normalizePath } from './path.ts'
 export { deriveContext, RequestContext } from './context.ts'
 export {
   BadRequestError,
   ConflictError,
+  errorFromCode,
+  mergePatch,
   ForbiddenError,
   MethodNotAllowedError,
   NotFoundError,
   PayloadTooLargeError,
   RecordError,
+  TimeoutError,
   toRecordError,
   UnauthorizedError,
+  UnavailableError,
 } from '@records/protocol'
-export type { ErrorReply, Message, Reply, Request, RequestOp } from '@records/protocol'
+export type { Call, CallOp, Change, End, ErrorReply, Message, Reply, Request, RequestOp, Result } from '@records/protocol'
 export type * from './types.ts'
 export { bearerAuth, type BearerAuthOptions } from './auth/bearer.ts'
 export { memoryRecordHandler, MemoryStore, type MemoryRecordHandler, type MemoryRecordHandlerOptions } from './handlers/memory.ts'

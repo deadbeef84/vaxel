@@ -1,10 +1,19 @@
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import FindMyWay from 'find-my-way'
-import { BadRequestError, ConflictError, ForbiddenError, MethodNotAllowedError, NotFoundError, UnauthorizedError } from '@records/protocol'
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  mergePatch,
+  MethodNotAllowedError,
+  NotFoundError,
+  UnauthorizedError,
+} from '@records/protocol'
 import { Hub, type Subscriber } from './hub.ts'
 import { createHttpHandler } from './http.ts'
-import { mergePatch } from './merge-patch.ts'
+import { RemoteRoute } from './remote.ts'
+import type { Session } from './session.ts'
 import { normalizePath } from './path.ts'
 import { deriveContext, RequestContext } from './context.ts'
 import type { AuthenticationHandler, AuthRequest, Context, Entry, Op, RecordHandler, Rev } from './types.ts'
@@ -17,7 +26,12 @@ export interface ServerOptions {
   wsPath?: string
   /** Max request body size in bytes. Default 1 MiB. */
   bodyLimit?: number
+  /** How long to wait for a client handler's answer, in ms. Default 10 s. */
+  callTimeout?: number
 }
+
+/** Operations `execute()` runs. */
+export type CrudOp = 'get' | 'put' | 'patch' | 'delete'
 
 export interface ExecuteOptions {
   rev?: Rev
@@ -49,6 +63,8 @@ export class RecordServer {
   readonly auth?: AuthenticationHandler<any>
   readonly options: Required<Omit<ServerOptions, 'auth'>>
 
+  readonly #local = new Set<string>()
+  readonly #remote = new Map<string, RemoteRoute>()
   readonly #closeWebSocket: () => Promise<void>
   readonly #tcp: TcpTransport
 
@@ -57,6 +73,7 @@ export class RecordServer {
     this.options = {
       wsPath: options.wsPath ?? '/ws',
       bodyLimit: options.bodyLimit ?? 1024 * 1024,
+      callTimeout: options.callTimeout ?? 10_000,
     }
     this.http = http.createServer(createHttpHandler(this))
     this.#closeWebSocket = attachWebSocket(this)
@@ -65,9 +82,50 @@ export class RecordServer {
 
   /** Register a record handler for a find-my-way route pattern, e.g. `/users/:id`. */
   route(pattern: string, handler: RecordHandler<any>): this {
+    if (this.#remote.has(pattern)) throw new ConflictError(`${pattern} is handled by a client`)
     const store: RouteStore = { handler }
     this.router.on('GET', pattern, noop, store)
+    this.#local.add(pattern)
     return this
+  }
+
+  /**
+   * A client registers itself as the handler for `pattern`. Several clients
+   * may register the same pattern; requests are spread across them.
+   */
+  async registerRemote(pattern: string, session: Session, auth: unknown, signal: AbortSignal): Promise<void> {
+    await this.authorize({ op: 'register', path: pattern, params: {}, query: {}, auth, signal })
+    if (this.#local.has(pattern)) throw new ConflictError(`${pattern} is handled by the server`)
+
+    let route = this.#remote.get(pattern)
+    if (!route) {
+      route = new RemoteRoute(pattern)
+      try {
+        this.router.on('GET', pattern, noop, { handler: route } satisfies RouteStore)
+      } catch (err) {
+        throw new BadRequestError(`Cannot register ${pattern}: ${(err as Error).message}`)
+      }
+      this.#remote.set(pattern, route)
+    }
+    route.add(session)
+  }
+
+  /** Remove a client handler. The route goes away with its last client. */
+  unregisterRemote(pattern: string, session: Session): void {
+    const route = this.#remote.get(pattern)
+    if (!route) return
+    route.remove(session)
+    if (route.size === 0) {
+      this.router.off('GET', pattern)
+      this.#remote.delete(pattern)
+    }
+  }
+
+  /** A client disconnected: remove it from every pattern it handled. */
+  dropProvider(session: Session): void {
+    for (const [pattern, route] of this.#remote) {
+      if (route.has(session)) this.unregisterRemote(pattern, session)
+    }
   }
 
   resolve(op: Op, url: string, opts: { rev?: Rev; auth: unknown; signal: AbortSignal }): ResolvedRoute {
@@ -106,7 +164,7 @@ export class RecordServer {
   }
 
   /** Run a CRUD operation. Shared by the HTTP and WebSocket transports. */
-  async execute(op: Exclude<Op, 'sub'>, url: string, opts: ExecuteOptions): Promise<ExecuteResult> {
+  async execute(op: CrudOp, url: string, opts: ExecuteOptions): Promise<ExecuteResult> {
     const { handler, ctx } = this.resolve(op, url, opts)
     await this.authorize(ctx)
 

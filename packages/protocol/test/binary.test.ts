@@ -14,9 +14,14 @@ import {
   OP_NAMES,
   PUT,
   REPLY,
-  requestFromWire,
+  clientMessageFromWire,
+  ConflictError,
+  errorFromCode,
+  REGISTER,
+  toClientWire,
   toWire,
   UPDATE,
+  type ClientMessage,
   type Message,
   type Update,
 } from '../src/index.ts'
@@ -50,10 +55,10 @@ test('server messages round-trip through toWire/fromWire', () => {
   assert.equal(toWire(messages[4]!)[0], UPDATE)
 })
 
-test('requestFromWire maps arrays to request objects', () => {
-  assert.deepEqual(requestFromWire([GET, 7, '/x', 'r', null]), { id: 7, op: 'get', path: '/x', rev: 'r', value: null })
-  assert.equal((requestFromWire([99, 1, '/x']) as { op: unknown }).op, undefined)
-  assert.throws(() => requestFromWire('nope'), { code: 'bad_request' })
+test('clientMessageFromWire maps request arrays to request objects', () => {
+  assert.deepEqual(clientMessageFromWire([GET, 7, '/x', 'r', null]), { id: 7, op: 'get', path: '/x', rev: 'r', value: null })
+  assert.equal((clientMessageFromWire([99, 1, '/x']) as { op: unknown }).op, undefined)
+  assert.throws(() => clientMessageFromWire('nope'), { code: 'bad_request' })
 })
 
 test('updates are encoded once per Update object', () => {
@@ -80,4 +85,30 @@ test('FrameDecoder reassembles frames split at any byte', () => {
 test('FrameDecoder rejects frames over the size limit', () => {
   const decoder = new FrameDecoder(8)
   assert.throws(() => decoder.push(Buffer.from([0, 0, 0, 9]), () => {}), { code: 'payload_too_large' })
+})
+
+test('call and end messages round-trip', () => {
+  const messages: Message[] = [
+    { type: 'call', id: 5, op: 'put', pattern: '/w/:city', path: '/w/oslo', params: { city: 'oslo' }, query: { x: '1' }, rev: 'r1', value: { t: 3 } },
+    { type: 'call', id: null, op: 'unwatch', pattern: '/w/:city', path: '/w/oslo', params: {}, query: {}, rev: null, value: null },
+    { type: 'end', path: '/w/oslo', error: { code: 'unavailable', message: 'gone' } },
+  ]
+  for (const message of messages) assert.deepEqual(fromWire(decode(encode(toWire(message)))), message)
+})
+
+test('client messages round-trip through toClientWire/clientMessageFromWire', () => {
+  const messages: ClientMessage[] = [
+    { id: 1, op: 'register', path: '/w/:city', rev: null, value: null },
+    { type: 'result', id: 2, ok: true, value: { a: 1 }, rev: 'r' },
+    { type: 'result', id: 3, ok: false, error: { code: 'conflict', message: 'stale' } },
+    { type: 'change', path: '/w/oslo', value: null, rev: null },
+  ]
+  for (const message of messages) assert.deepEqual(clientMessageFromWire(decode(encode(toClientWire(message)))), message)
+  assert.equal(toClientWire(messages[0]!)[0], REGISTER)
+})
+
+test('errorFromCode rebuilds known error classes', () => {
+  assert.ok(errorFromCode('conflict', 'x') instanceof ConflictError)
+  assert.equal(errorFromCode('timeout', 'x').status, 504)
+  assert.equal(errorFromCode('weird', 'x').status, 500)
 })

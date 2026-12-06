@@ -6,7 +6,7 @@ import {
   encodeMessageFrame,
   FrameDecoder,
   REPLY,
-  requestFromWire,
+  clientMessageFromWire,
   UnauthorizedError,
   type Message,
 } from '@records/protocol'
@@ -91,7 +91,7 @@ function handleSocket(server: RecordServer, socket: net.Socket): void {
     } else if (!session) {
       fail(frame[1] ?? null, new UnauthorizedError('Send an AUTH frame first'))
     } else {
-      void session.handle(requestFromWire(frame))
+      void session.handle(clientMessageFromWire(frame))
     }
   }
 

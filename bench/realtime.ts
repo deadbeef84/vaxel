@@ -18,7 +18,7 @@ import { parseArgs } from 'node:util'
 import { WebSocket } from 'ws'
 import { TcpClient } from '@records/client'
 import { decode, encode, fromWire, OP_CODES, WS_SUBPROTOCOL, type RequestOp } from '@records/protocol'
-import { corkPerTick, format, ownCpuTime, printTable, startServer, summarize, type ServerProcess } from './lib.ts'
+import { corkPerTick, format, ownCpuTime, printTable, startProvider, startServer, summarize, type ServerProcess } from './lib.ts'
 
 const { values } = parseArgs({
   options: {
@@ -158,12 +158,14 @@ function startCpu(server: ServerProcess) {
   const t0 = performance.now()
   const server0 = server.cpuTime()
   const client0 = ownCpuTime()
+  const provider0 = provider.cpuTime()
   return {
     stop(): Record<string, string> {
       const elapsed = performance.now() - t0
       return {
         'server cpu': format.percent(((server.cpuTime() - server0) / elapsed) * 100),
         'client cpu': format.percent(((ownCpuTime() - client0) / elapsed) * 100),
+        'handler cpu': format.percent(((provider.cpuTime() - provider0) / elapsed) * 100),
       }
     },
   }
@@ -184,6 +186,11 @@ const requestScenarios: RequestScenario[] = [
   { name: `put memory, ${KEYS} keys`, op: async (c) => (await c.request({ op: 'put', path: `/mem/${randomKey()}`, value })).ok },
   { name: 'get sqlite', op: async (c) => (await c.request({ op: 'get', path: '/sql/1' })).ok },
   { name: `put sqlite, ${KEYS} keys`, op: async (c) => (await c.request({ op: 'put', path: `/sql/${randomKey()}`, value })).ok },
+  { name: 'get via client handler', op: async (c) => (await c.request({ op: 'get', path: '/remote/1' })).ok },
+  {
+    name: `put via client handler, ${KEYS} keys`,
+    op: async (c) => (await c.request({ op: 'put', path: `/remote/${randomKey()}`, value })).ok,
+  },
   {
     name: 'sub + unsub (topic open/close)',
     op: async (c) => {
@@ -208,6 +215,7 @@ async function runRequests(server: ServerProcess, transport: Transport): Promise
   try {
     memRev = (await clients[0]!.request({ op: 'put', path: '/mem/1', value })).rev!
     await clients[0]!.request({ op: 'put', path: '/sql/1', value })
+    await clients[0]!.request({ op: 'put', path: '/remote/1', value })
 
     for (const scenario of requestScenarios.filter((s) => selected(s.name))) {
       process.stderr.write(`running ${transport} ${scenario.name}…\n`)
@@ -344,6 +352,8 @@ function compare(title: string, rows: Row[], unit: string): void {
 }
 
 const server = await startServer()
+// A client handler for /remote/:id in its own process (see bench/provider.ts).
+const provider = await startProvider(server)
 try {
   const requestRows: Row[] = []
   const fanOutRows: Row[] = []
@@ -367,5 +377,6 @@ try {
   compare('Requests by transport', requestRows, 'ops/s')
   compare('Fan-out by transport', fanOutRows, 'deliveries/s')
 } finally {
+  await provider.close()
   await server.close()
 }

@@ -5,7 +5,7 @@ import {
   BadRequestError,
   decode,
   encodeMessage,
-  requestFromWire,
+  clientMessageFromWire,
   toRecordError,
   UnauthorizedError,
   WS_SUBPROTOCOL,
@@ -32,7 +32,7 @@ const updatePayloads = new WeakMap<Update, Buffer>()
 const jsonCodec: Codec = {
   sendOptions: { binary: false },
   encode(message) {
-    if (!('type' in message)) return JSON.stringify(message)
+    if (!('type' in message) || message.type !== 'update') return JSON.stringify(message)
     let payload = updatePayloads.get(message)
     if (!payload) {
       payload = Buffer.from(JSON.stringify(message))
@@ -55,7 +55,7 @@ const msgpackCodec: Codec = {
   encode: encodeMessage,
   decode(data, isBinary) {
     if (!isBinary) throw new BadRequestError('Expected binary messages')
-    return requestFromWire(decode(data))
+    return clientMessageFromWire(decode(data))
   },
 }
 

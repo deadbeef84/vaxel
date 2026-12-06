@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { BadRequestError, MethodNotAllowedError, PayloadTooLargeError, toRecordError, UnauthorizedError } from '@records/protocol'
-import type { RecordServer } from './server.ts'
-import type { Op, Rev } from './types.ts'
+import type { CrudOp, RecordServer } from './server.ts'
+import type { Rev } from './types.ts'
 
-const METHODS: Record<string, Exclude<Op, 'sub'>> = {
+const METHODS: Record<string, CrudOp> = {
   GET: 'get',
   HEAD: 'get',
   PUT: 'put',

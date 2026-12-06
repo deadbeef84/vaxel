@@ -124,9 +124,9 @@ test('multiple subscribers share one watch, which stops after the last leaves', 
   const store = memoryRecordHandler()
   const counted: RecordHandler = {
     ...store,
-    watch(ctx, emit) {
+    watch(ctx, emit, end) {
       watching++
-      const unwatch = store.watch!(ctx, emit) as () => void
+      const unwatch = store.watch!(ctx, emit, end) as () => void
       return () => {
         watching--
         unwatch()

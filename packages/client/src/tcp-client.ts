@@ -1,7 +1,7 @@
 import { once } from 'node:events'
 import net from 'node:net'
-import { AUTH, encodeFrame, FrameDecoder, fromWire, OP_CODES, type RequestOp } from '@records/protocol'
-import { BaseClient, type RequestOptions } from './base.ts'
+import { AUTH, encodeFrame, FrameDecoder, fromWire, toClientWire, type ClientMessage } from '@records/protocol'
+import { BaseClient } from './base.ts'
 
 export interface TcpClientOptions {
   port: number
@@ -52,11 +52,12 @@ export class TcpClient extends BaseClient {
     this.socket.destroy()
   }
 
-  protected transmit(id: number, op: RequestOp, path: string, options: RequestOptions): void {
-    this.#write([OP_CODES[op], id, path, options.rev ?? null, options.value ?? null])
+  protected sendMessage(message: ClientMessage): void {
+    this.#write(toClientWire(message))
   }
 
   #write(frame: unknown[]): void {
+    if (this.socket.destroyed) return
     if (!this.#corked) {
       this.#corked = true
       this.socket.cork()

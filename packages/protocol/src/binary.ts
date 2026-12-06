@@ -14,18 +14,25 @@
 //     [DELETE, id, path, rev?]
 //     [SUB,    id, path, rev?]
 //     [UNSUB,  id, path]
+//     [REGISTER,     id, pattern]
+//     [UNREGISTER,   id, pattern]
+//     [RESULT,       callId, value, rev]      answer to a CALL
+//     [RESULT_ERROR, callId, code, message]
+//     [CHANGE,       path, value, rev]        a watched record changed
 //
 //   server → client
 //     [REPLY,  id, value, rev, flags, path]   flags bit 0 = unchanged
 //     [ERROR,  id, code, message]
 //     [UPDATE, path, value, rev]               value/rev null = deleted
+//     [CALL,   callId, op, pattern, path, params, query, rev, value]
+//     [END,    path, code, message]            subscription ended
 //
 // Absent optional fields are nil. Record values are plain MessagePack values.
 // AUTH is TCP only: WebSocket connections authenticate during the upgrade.
 
 import { Packr } from 'msgpackr'
 import { BadRequestError, PayloadTooLargeError } from './errors.ts'
-import type { Message, Reply, RequestOp, Update } from './messages.ts'
+import type { ClientMessage, Message, Reply, RequestOp, Update } from './messages.ts'
 
 export const AUTH = 0
 export const GET = 1
@@ -34,17 +41,33 @@ export const PATCH = 3
 export const DELETE = 4
 export const SUB = 5
 export const UNSUB = 6
+export const REGISTER = 7
+export const UNREGISTER = 8
+export const RESULT = 9
+export const RESULT_ERROR = 10
+export const CHANGE = 11
 export const REPLY = 16
 export const ERROR = 17
 export const UPDATE = 18
+export const CALL = 19
+export const END = 20
 
 export const FLAG_UNCHANGED = 1
 
 /** WebSocket subprotocol that selects this encoding. */
 export const WS_SUBPROTOCOL = 'msgpack'
 
-export const OP_CODES: Record<RequestOp, number> = { get: GET, put: PUT, patch: PATCH, delete: DELETE, sub: SUB, unsub: UNSUB }
-export const OP_NAMES: Array<RequestOp | undefined> = [undefined, 'get', 'put', 'patch', 'delete', 'sub', 'unsub']
+export const OP_CODES: Record<RequestOp, number> = {
+  get: GET,
+  put: PUT,
+  patch: PATCH,
+  delete: DELETE,
+  sub: SUB,
+  unsub: UNSUB,
+  register: REGISTER,
+  unregister: UNREGISTER,
+}
+export const OP_NAMES: Array<RequestOp | undefined> = [undefined, 'get', 'put', 'patch', 'delete', 'sub', 'unsub', 'register', 'unregister']
 
 // useRecords: false keeps the encoding plain MessagePack, readable by any implementation.
 const packr = new Packr({ useRecords: false })
@@ -82,7 +105,7 @@ const updateFrames = new WeakMap<Update, Buffer>()
 
 /** Encode a session message as MessagePack (a WebSocket binary message). */
 export function encodeMessage(message: Message): Buffer {
-  if (!('type' in message)) return encode(toWire(message))
+  if (!isUpdate(message)) return encode(toWire(message))
   let body = updateBodies.get(message)
   if (!body) {
     body = encode(toWire(message))
@@ -93,7 +116,7 @@ export function encodeMessage(message: Message): Buffer {
 
 /** Encode a session message as a length-prefixed TCP frame. */
 export function encodeMessageFrame(message: Message): Buffer {
-  if (!('type' in message)) return encodeFrame(toWire(message))
+  if (!isUpdate(message)) return encodeFrame(toWire(message))
   let out = updateFrames.get(message)
   if (!out) {
     out = frame(encodeMessage(message))
@@ -102,10 +125,36 @@ export function encodeMessageFrame(message: Message): Buffer {
   return out
 }
 
-/** Turn a client → server wire array into the request object `Session.handle` validates. */
-export function requestFromWire(message: unknown): unknown {
+function isUpdate(message: Message): message is Update {
+  return 'type' in message && message.type === 'update'
+}
+
+/** Encode a client message as a wire array. */
+export function toClientWire(message: ClientMessage): unknown[] {
+  if (!('type' in message)) {
+    return [OP_CODES[message.op], message.id, message.path, message.rev ?? null, message.value ?? null]
+  }
+  if (message.type === 'change') return [CHANGE, message.path, message.value, message.rev]
+  if (message.ok) return [RESULT, message.id, message.value, message.rev]
+  return [RESULT_ERROR, message.id, message.error.code, message.error.message]
+}
+
+/**
+ * Turn a client → server wire array into the object the server's `Session.handle`
+ * validates: a request, a result or a change, as in the JSON protocol.
+ */
+export function clientMessageFromWire(message: unknown): unknown {
   if (!Array.isArray(message)) throw new BadRequestError('Message must be an array')
-  return { id: message[1], op: OP_NAMES[message[0] as number], path: message[2], rev: message[3], value: message[4] }
+  switch (message[0]) {
+    case RESULT:
+      return { type: 'result', id: message[1], ok: true, value: message[2], rev: message[3] }
+    case RESULT_ERROR:
+      return { type: 'result', id: message[1], ok: false, error: { code: message[2], message: message[3] } }
+    case CHANGE:
+      return { type: 'change', path: message[1], value: message[2], rev: message[3] }
+    default:
+      return { id: message[1], op: OP_NAMES[message[0] as number], path: message[2], rev: message[3], value: message[4] }
+  }
 }
 
 /** Reassembles frames from a byte stream. */
@@ -135,7 +184,16 @@ export class FrameDecoder {
 
 /** Encode a session message as a wire array. */
 export function toWire(message: Message): unknown[] {
-  if ('type' in message) return [UPDATE, message.path, message.value, message.rev]
+  if ('type' in message) {
+    switch (message.type) {
+      case 'update':
+        return [UPDATE, message.path, message.value, message.rev]
+      case 'call':
+        return [CALL, message.id, message.op, message.pattern, message.path, message.params, message.query, message.rev, message.value]
+      case 'end':
+        return [END, message.path, message.error.code, message.error.message]
+    }
+  }
   if (!message.ok) return [ERROR, message.id, message.error.code, message.error.message]
   return [
     REPLY,
@@ -161,6 +219,20 @@ export function fromWire(frame: unknown): Message {
       return { id: frame[1], ok: false, error: { code: frame[2], message: frame[3] } }
     case UPDATE:
       return { type: 'update', path: frame[1], value: frame[2], rev: frame[3] }
+    case CALL:
+      return {
+        type: 'call',
+        id: frame[1],
+        op: frame[2],
+        pattern: frame[3],
+        path: frame[4],
+        params: frame[5] ?? {},
+        query: frame[6] ?? {},
+        rev: frame[7] ?? null,
+        value: frame[8] ?? null,
+      }
+    case END:
+      return { type: 'end', path: frame[1], error: { code: frame[2], message: frame[3] } }
     default:
       throw new BadRequestError('Unknown frame type')
   }

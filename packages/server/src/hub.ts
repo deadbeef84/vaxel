@@ -1,4 +1,5 @@
 import { deriveContext } from './context.ts'
+import type { RecordError } from '@records/protocol'
 import type { Context, Entry, RecordHandler, Rev, Unwatch, Update } from './types.ts'
 
 export interface Subscriber {
@@ -7,6 +8,8 @@ export interface Subscriber {
    * object, so transports can encode it once and reuse the bytes.
    */
   send(update: Update): void
+  /** The subscription to `path` ended (its handler called `end`); no more updates follow. */
+  end(path: string, error: RecordError): void
 }
 
 interface SubscriberState {
@@ -26,6 +29,8 @@ interface Topic {
   controller: AbortController
   unwatch?: Unwatch
   closed: boolean
+  /** Set when the handler ended the topic. */
+  ended: RecordError | null
 }
 
 /** Per-process subscription hub: one topic per record path. */
@@ -51,6 +56,7 @@ export class Hub {
       topic.subscribers.delete(subscriber)
       throw err
     }
+    if (topic.ended) throw topic.ended
 
     state.ready = true
     state.lastRev = topic.current?.rev ?? null
@@ -107,6 +113,7 @@ export class Hub {
       ready: Promise.resolve(),
       controller,
       closed: false,
+      ended: null,
     }
     this.#topics.set(ctx.path, topic)
 
@@ -114,7 +121,15 @@ export class Hub {
       try {
         // Start watching before the initial get so no change falls in between.
         if (handler.watch) {
-          const unwatch = await handler.watch(topicCtx, (entry) => this.publish(ctx.path, entry))
+          const unwatch = await handler.watch(
+            topicCtx,
+            (entry) => this.publish(ctx.path, entry),
+            (error) => this.#end(ctx.path, topic, error),
+          )
+          if (topic.ended) {
+            unwatch()
+            throw topic.ended
+          }
           if (topic.closed) {
             unwatch()
             return
@@ -123,6 +138,7 @@ export class Hub {
         }
 
         const entry = await handler.get(topicCtx)
+        if (topic.ended) throw topic.ended
         const buffered = topic.buffer ?? []
         topic.buffer = null
         // Changes reported while loading are at least as new as the get result.
@@ -136,6 +152,18 @@ export class Hub {
     topic.ready.catch(() => {})
 
     return topic
+  }
+
+  /** The handler ended the topic: tell ready subscribers, then drop it. Loading subscribers get the error from subscribe(). */
+  #end(path: string, topic: Topic, error: RecordError): void {
+    if (topic.closed) return
+    topic.ended = error
+    if (!topic.buffer) {
+      for (const [subscriber, state] of topic.subscribers) {
+        if (state.ready) subscriber.end(path, error)
+      }
+    }
+    this.#close(path, topic)
   }
 
   #close(path: string, topic: Topic): void {
