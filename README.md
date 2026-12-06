@@ -185,7 +185,7 @@ node bench/realtime.ts --transport ws,ws-msgpack,tcp --duration 10 --connections
 
 Both benchmark clients batch the requests they send in the same tick (`TcpClient` does this itself; the WebSocket bench client corks its socket), because unbatched writes make the load generator the bottleneck long before the server.
 
-Caveat: each load generator is a single Node process. At high request rates or with many subscribers, it can saturate before the server does. Watch the CPU usage of both processes before reading the numbers as the server's limit.
+Caveat: each load generator is a single Node process. At high request rates or with many subscribers, it can saturate before the server does. The `server cpu` and `client cpu` columns in `bench/realtime.ts` show this: a value near 100% means that process is the bottleneck (a value slightly over 100% comes from Node's helper threads).
 
 ## Not yet
 

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 export interface ServerProcess {
@@ -7,7 +8,29 @@ export interface ServerProcess {
   host: string
   /** Port of the binary TCP protocol. */
   tcpPort: number
+  /** CPU time the server process has used so far, in ms (Linux only, NaN elsewhere). */
+  cpuTime(): number
   close(): Promise<void>
+}
+
+// /proc/<pid>/stat reports CPU time in clock ticks; Linux uses 100 per second.
+const CLOCK_TICKS_PER_SECOND = 100
+
+function processCpuTime(pid: number | undefined): number {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+    // Fields after the parenthesized command name; utime and stime are fields 14 and 15.
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+    return ((Number(fields[11]) + Number(fields[12])) * 1000) / CLOCK_TICKS_PER_SECOND
+  } catch {
+    return NaN
+  }
+}
+
+/** CPU time this (client) process has used so far, in ms. */
+export function ownCpuTime(): number {
+  const { user, system } = process.cpuUsage()
+  return (user + system) / 1000
 }
 
 /** Start `bench/server.ts` in a child process and wait until it listens. */
@@ -27,6 +50,7 @@ export async function startServer(args: string[] = []): Promise<ServerProcess> {
   return {
     host: `127.0.0.1:${port}`,
     tcpPort,
+    cpuTime: () => processCpuTime(child.pid),
     async close() {
       if (child.exitCode !== null) return
       child.kill('SIGTERM')
@@ -60,9 +84,10 @@ export function summarize(samples: number[]): LatencySummary {
 }
 
 const ms = (value: number) => (Number.isFinite(value) ? value.toFixed(2) : '-')
+const percent = (value: number) => (Number.isFinite(value) ? `${Math.round(value)}%` : '-')
 const int = (value: number) => (Number.isFinite(value) ? Math.round(value).toLocaleString('en-US') : '-')
 
-export const format = { ms, int }
+export const format = { ms, int, percent }
 
 /** Print rows as an aligned plain-text table. */
 export function printTable(title: string, rows: Array<Record<string, string>>): void {

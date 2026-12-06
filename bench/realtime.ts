@@ -19,7 +19,7 @@ import { WebSocket } from 'ws'
 import { corkPerTick } from '../src/cork.ts'
 import { decode, encode, fromWire, OP_CODES, WS_SUBPROTOCOL } from '../src/binary-protocol.ts'
 import { TcpClient, type RequestOp } from '../src/index.ts'
-import { format, printTable, startServer, summarize, type ServerProcess } from './lib.ts'
+import { format, ownCpuTime, printTable, startServer, summarize, type ServerProcess } from './lib.ts'
 
 const { values } = parseArgs({
   options: {
@@ -151,6 +151,25 @@ async function connectAll(server: ServerProcess, transport: Transport, count: nu
   return clients
 }
 
+/**
+ * Measure server and client (this process) CPU use over a scenario, as a
+ * percentage of one core. A side near 100% is the bottleneck.
+ */
+function startCpu(server: ServerProcess) {
+  const t0 = performance.now()
+  const server0 = server.cpuTime()
+  const client0 = ownCpuTime()
+  return {
+    stop(): Record<string, string> {
+      const elapsed = performance.now() - t0
+      return {
+        'server cpu': format.percent(((server.cpuTime() - server0) / elapsed) * 100),
+        'client cpu': format.percent(((ownCpuTime() - client0) / elapsed) * 100),
+      }
+    },
+  }
+}
+
 // --- requests ---------------------------------------------------------------
 
 interface RequestScenario {
@@ -195,6 +214,7 @@ async function runRequests(server: ServerProcess, transport: Transport): Promise
       process.stderr.write(`running ${transport} ${scenario.name}…\n`)
       const latencies: number[] = []
       let failed = 0
+      const cpu = startCpu(server)
       const deadline = performance.now() + duration
       const started = performance.now()
 
@@ -221,6 +241,7 @@ async function runRequests(server: ServerProcess, transport: Transport): Promise
           'max ms': format.ms(latency.max),
           ops: format.int(latencies.length),
           failed: format.int(failed),
+          ...cpu.stop(),
         },
       })
     }
@@ -248,6 +269,7 @@ async function runFanOut(server: ServerProcess, transport: Transport, subscriber
       }
     }
 
+    const cpu = startCpu(server)
     const deadline = performance.now() + duration
     const started = performance.now()
     if (writeRate > 0) {
@@ -286,6 +308,7 @@ async function runFanOut(server: ServerProcess, transport: Transport, subscriber
         'p99 ms': format.ms(latency.p99),
         'max ms': format.ms(latency.max),
         missed: format.int(expected - latencies.length),
+        ...cpu.stop(),
       },
     }
   } finally {
