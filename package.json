@@ -13,15 +13,22 @@
   "scripts": {
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "example": "node examples/basic.ts"
+    "example": "node examples/basic.ts",
+    "bench": "node bench/micro.ts && node bench/http.ts && node bench/ws.ts",
+    "bench:micro": "node bench/micro.ts",
+    "bench:http": "node bench/http.ts",
+    "bench:ws": "node bench/ws.ts"
   },
   "dependencies": {
     "find-my-way": "^9.10.2",
     "ws": "^8.23.1"
   },
   "devDependencies": {
+    "@types/autocannon": "^7.12.7",
     "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
+    "autocannon": "^9.0.0",
+    "mitata": "^1.0.34",
     "typescript": "^7.0.2"
   }
 }

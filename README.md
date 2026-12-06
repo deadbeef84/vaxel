@@ -116,6 +116,33 @@ Connect to `/ws` (configurable with `wsPath`). Every message is JSON. Requests c
 - Each rev is delivered at most once per subscriber, so a write that the server publishes and the handler's `watch` also reports arrives only once.
 - After a reconnect, subscribe again with the last rev you saw. You only receive the value if it changed.
 
+## Benchmarks
+
+```bash
+npm run bench          # all three below
+npm run bench:micro    # in-process hot paths (mitata)
+npm run bench:http     # HTTP load (autocannon)
+npm run bench:ws       # WebSocket requests and subscription fan-out
+```
+
+| Suite | What it measures |
+|---|---|
+| `bench/micro.ts` | Path normalization and route lookup, merge patch, `Hub.publish` fan-out to 1/100/10k subscribers, memory and sqlite handler get/put, and `server.execute` with and without `authorize`. No network. |
+| `bench/http.ts` | GET (200, 304, with bearer auth), PUT and PATCH against the memory and sqlite handlers. |
+| `bench/ws.ts` | **Requests**: get/put/sub+unsub ops/s with several requests in flight per connection. **Fan-out**: one writer and N subscribers, each on its own connection. It measures write-to-delivery latency at a fixed write rate, and delivery throughput with the writer at full speed. |
+
+The load benchmarks start [`bench/server.ts`](bench/server.ts) in a child process, with a memory route at `/mem/:id` and a sqlite route (WAL, file in a temp directory) at `/sql/:id`. That way the load generator and the server don't share an event loop. Latencies are recorded per request with sub-millisecond resolution. autocannon's own histogram only has whole milliseconds and skips 304s.
+
+Options (all optional):
+
+```bash
+node bench/micro.ts --filter hub
+node bench/http.ts --duration 10 --connections 100 --pipelining 1 --filter sqlite
+node bench/ws.ts --duration 10 --connections 50 --depth 10 --subscribers 1,100,1000 --rate 100 --filter fan-out
+```
+
+Caveat: each load generator is a single Node process. At high request rates or with many subscribers, it can saturate before the server does. Watch the CPU usage of both processes before reading the numbers as the server's limit.
+
 ## Not yet
 
 Token refresh on long-lived sockets, listing and querying collections, `POST` to create records under a collection, and a client SDK.

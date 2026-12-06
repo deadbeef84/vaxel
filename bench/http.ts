@@ -1,0 +1,135 @@
+// HTTP load benchmark with autocannon against a server in a child process.
+//
+//   node bench/http.ts [--duration 5] [--connections 50] [--pipelining 1] [--filter <regex>]
+
+import type { EventEmitter } from 'node:events'
+import { parseArgs } from 'node:util'
+import autocannon from 'autocannon'
+import { format, printTable, startServer, summarize } from './lib.ts'
+
+const { values } = parseArgs({
+  options: {
+    duration: { type: 'string', default: '5' },
+    connections: { type: 'string', default: '50' },
+    pipelining: { type: 'string', default: '1' },
+    filter: { type: 'string' },
+  },
+})
+
+const duration = Number(values.duration)
+const connections = Number(values.connections)
+const pipelining = Number(values.pipelining)
+const filter = values.filter ? new RegExp(values.filter, 'i') : undefined
+
+const KEYS = 1000
+const value = JSON.stringify({ name: 'Ada Lovelace', email: 'ada@example.com', roles: ['admin', 'editor'], n: 1 })
+const randomKey = () => Math.floor(Math.random() * KEYS)
+
+interface Scenario {
+  name: string
+  auth?: boolean
+  options: (host: string, etag: string) => autocannon.Options
+}
+
+const scenarios: Scenario[] = [
+  {
+    name: 'GET memory',
+    options: (host) => ({ url: `http://${host}/mem/1` }),
+  },
+  {
+    name: 'GET memory, 304',
+    options: (host, etag) => ({ url: `http://${host}/mem/1`, headers: { 'if-none-match': etag } }),
+  },
+  {
+    name: 'GET memory, bearer auth',
+    auth: true,
+    options: (host) => ({ url: `http://${host}/mem/1`, headers: { authorization: 'Bearer bench' } }),
+  },
+  {
+    name: 'PUT memory, 1 key',
+    options: (host) => ({ url: `http://${host}/mem/1`, method: 'PUT', body: value }),
+  },
+  {
+    name: `PUT memory, ${KEYS} keys`,
+    options: (host) => ({
+      url: `http://${host}`,
+      requests: [{ method: 'PUT', body: value, setupRequest: (req) => ({ ...req, path: `/mem/${randomKey()}` }) }],
+    }),
+  },
+  {
+    name: 'GET sqlite',
+    options: (host) => ({ url: `http://${host}/sql/1` }),
+  },
+  {
+    name: `PUT sqlite, ${KEYS} keys`,
+    options: (host) => ({
+      url: `http://${host}`,
+      requests: [{ method: 'PUT', body: value, setupRequest: (req) => ({ ...req, path: `/sql/${randomKey()}` }) }],
+    }),
+  },
+  {
+    name: 'PATCH sqlite (merge fallback)',
+    options: (host) => ({
+      url: `http://${host}/sql/1`,
+      method: 'PATCH',
+      headers: { 'content-type': 'application/merge-patch+json' },
+      body: JSON.stringify({ n: 2 }),
+    }),
+  },
+]
+
+/**
+ * Run autocannon and record every response time ourselves: its own histogram
+ * has whole-millisecond resolution and skips non-2xx responses such as 304.
+ */
+function run(options: autocannon.Options): Promise<{ result: autocannon.Result; latencies: number[] }> {
+  const latencies: number[] = []
+  return new Promise((resolve, reject) => {
+    const instance = autocannon(options, (err, result) => (err ? reject(err) : resolve({ result, latencies })))
+    ;(instance as unknown as EventEmitter).on('response', (_client: unknown, _status: number, _bytes: number, time: number) => {
+      latencies.push(time)
+    })
+  })
+}
+
+const rows: Array<Record<string, string>> = []
+
+for (const auth of [false, true]) {
+  const selected = scenarios.filter((s) => Boolean(s.auth) === auth && (!filter || filter.test(s.name)))
+  if (selected.length === 0) continue
+
+  const server = await startServer(auth ? ['--auth'] : [])
+  try {
+    const headers: Record<string, string> = auth ? { authorization: 'Bearer bench' } : {}
+    let etag = ''
+    for (const path of ['/mem/1', '/sql/1']) {
+      const res = await fetch(`http://${server.host}${path}`, { method: 'PUT', headers, body: value })
+      if (path === '/mem/1') etag = res.headers.get('etag') ?? ''
+    }
+
+    for (const scenario of selected) {
+      process.stderr.write(`running ${scenario.name}…\n`)
+      const { result, latencies } = await run({
+        connections,
+        pipelining,
+        duration,
+        ...scenario.options(server.host, etag),
+      })
+      const ok = scenario.name.includes('304') ? result['3xx'] : result['2xx']
+      const latency = summarize(latencies)
+      rows.push({
+        scenario: scenario.name,
+        'req/s': format.int(result.requests.average),
+        'p50 ms': format.ms(latency.p50),
+        'p99 ms': format.ms(latency.p99),
+        'max ms': format.ms(latency.max),
+        ok: format.int(ok),
+        failed: format.int(result.requests.total - ok + result.errors),
+      })
+    }
+  } finally {
+    await server.close()
+  }
+}
+
+printTable(`HTTP — ${connections} connections, pipelining ${pipelining}, ${duration}s each`, rows)
