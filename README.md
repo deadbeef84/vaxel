@@ -42,6 +42,7 @@ interface RecordHandler<T> {
 ```
 
 - `ctx` carries `op`, `path` (canonical record path), `params` (route params), `query`, `rev` (client's rev, if any), `auth` (identity) and `signal` (aborted when the client goes away).
+- `ctx.path` is computed on first access, so handlers that key on `params` skip path normalization. Because it is a getter, `{ ...ctx }` drops it: use `deriveContext(ctx, { rev })` to copy a context.
 - `put` and `delete` must throw `ConflictError` when `ctx.rev` is set and doesn't match the stored rev.
 - Missing `put`/`delete` makes the operation return `method_not_allowed`. Without `patch`, the server applies an [RFC 7396 merge patch](https://www.rfc-editor.org/rfc/rfc7396) itself: `get`, merge, then `put` guarded by the rev it read.
 - `watch` is optional. Implement it when the store can change behind the server's back. It is started when a record gets its first subscriber and stopped after the last one leaves. Emit `null` for a deletion.

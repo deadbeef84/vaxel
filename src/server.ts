@@ -1,11 +1,12 @@
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import FindMyWay from 'find-my-way'
-import { ConflictError, ForbiddenError, MethodNotAllowedError, NotFoundError, UnauthorizedError } from './errors.ts'
+import { BadRequestError, ConflictError, ForbiddenError, MethodNotAllowedError, NotFoundError, UnauthorizedError } from './errors.ts'
 import { Hub, type Subscriber } from './hub.ts'
 import { createHttpHandler } from './http.ts'
 import { mergePatch } from './merge-patch.ts'
 import { normalizePath } from './path.ts'
+import { deriveContext, RequestContext } from './context.ts'
 import type { AuthenticationHandler, AuthRequest, Context, Entry, Op, RecordHandler, Rev } from './types.ts'
 import { attachWebSocket } from './ws.ts'
 
@@ -41,7 +42,7 @@ interface ResolvedRoute {
 const noop = () => {}
 
 export class RecordServer {
-  readonly router = FindMyWay({ ignoreTrailingSlash: true })
+  readonly router = FindMyWay({ ignoreTrailingSlash: true, onBadUrl: noop })
   readonly hub = new Hub()
   readonly http: http.Server
   readonly auth?: AuthenticationHandler<any>
@@ -67,20 +68,23 @@ export class RecordServer {
   }
 
   resolve(op: Op, url: string, opts: { rev?: Rev; auth: unknown; signal: AbortSignal }): ResolvedRoute {
-    const { path, search } = normalizePath(url)
-    const found = this.router.find('GET', path + search)
-    if (!found) throw new NotFoundError(`No route for ${path}`)
+    // find-my-way decodes the URL and handles trailing slashes itself, so the
+    // canonical path is only computed if something reads `ctx.path`.
+    const found = this.router.find('GET', url)
+    if (!found) throw new NotFoundError(`No route for ${normalizePath(url)}`)
+    // With onBadUrl set, malformed percent-encoding matches with a null store.
+    if (found.store === null) throw new BadRequestError('Malformed URL')
 
     const { handler } = found.store as RouteStore
-    const ctx: Context = {
+    const ctx = new RequestContext(
       op,
-      path,
-      params: { ...found.params },
-      query: { ...(found.searchParams as Record<string, string>) },
-      rev: opts.rev,
-      auth: opts.auth,
-      signal: opts.signal,
-    }
+      url,
+      { ...found.params },
+      { ...(found.searchParams as Record<string, string>) },
+      opts.rev,
+      opts.auth,
+      opts.signal,
+    )
     return { handler, ctx }
   }
 
@@ -139,7 +143,7 @@ export class RecordServer {
   }
 
   unsubscribe(url: string, subscriber: Subscriber): void {
-    this.hub.unsubscribe(normalizePath(url).path, subscriber)
+    this.hub.unsubscribe(normalizePath(url), subscriber)
   }
 
   async #patchFallback(handler: RecordHandler, ctx: Context, patch: unknown): Promise<Entry> {
@@ -148,7 +152,7 @@ export class RecordServer {
     if (!current) throw new NotFoundError()
     if (ctx.rev !== undefined && ctx.rev !== current.rev) throw new ConflictError()
     // Always pass the rev we read so a concurrent write turns into a conflict.
-    return handler.put({ ...ctx, rev: current.rev }, mergePatch(current.value, patch))
+    return handler.put(deriveContext(ctx, { rev: current.rev }), mergePatch(current.value, patch))
   }
 
   listen(port = 0, host?: string): Promise<AddressInfo> {

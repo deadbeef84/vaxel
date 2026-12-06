@@ -1,3 +1,4 @@
+import { deriveContext } from './context.ts'
 import type { Context, Entry, RecordHandler, Rev, Unwatch } from './types.ts'
 
 export interface Subscriber {
@@ -91,7 +92,7 @@ export class Hub {
 
   #open(ctx: Context, handler: RecordHandler): Topic {
     const controller = new AbortController()
-    const topicCtx: Context = { ...ctx, op: 'sub', rev: undefined, signal: controller.signal }
+    const topicCtx = deriveContext(ctx, { op: 'sub', rev: undefined, signal: controller.signal })
 
     const topic: Topic = {
       subscribers: new Map(),

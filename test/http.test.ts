@@ -68,6 +68,12 @@ test('trailing slash and encoding address the same record', async () => {
   assert.equal(await res.json(), 1)
 })
 
+test('malformed percent-encoding is 400', async () => {
+  const res = await fetch(`${base}/users/%zz`)
+  assert.equal(res.status, 400)
+  assert.equal((await res.json()).error.code, 'bad_request')
+})
+
 test('unknown route is 404', async () => {
   const res = await fetch(`${base}/nope/1`)
   assert.equal(res.status, 404)

@@ -48,7 +48,7 @@ export function attachWebSocket(server: RecordServer): () => Promise<void> {
     socket.on('error', () => {})
 
     const url = req.url ?? '/'
-    if (normalizePath(url).path !== server.options.wsPath) {
+    if (normalizePath(url) !== server.options.wsPath) {
       rejectUpgrade(socket, 404)
       return
     }
@@ -133,7 +133,7 @@ function handleConnection(server: RecordServer, ws: WebSocket, auth: unknown): v
           break
         }
         case 'unsub': {
-          const { path } = normalizePath(msg.path)
+          const path = normalizePath(msg.path)
           server.unsubscribe(path, subscriber)
           subscriptions.delete(path)
           reply({ id, ok: true, path })

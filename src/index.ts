@@ -2,6 +2,7 @@ export { createServer, RecordServer, type ServerOptions, type ExecuteOptions, ty
 export { Hub, type Subscriber } from './hub.ts'
 export { mergePatch } from './merge-patch.ts'
 export { normalizePath } from './path.ts'
+export { deriveContext, RequestContext } from './context.ts'
 export * from './errors.ts'
 export type * from './types.ts'
 export { bearerAuth, type BearerAuthOptions } from './auth/bearer.ts'

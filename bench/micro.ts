@@ -31,7 +31,8 @@ const ctx = (path: string, rev?: string): Context => ({
 })
 
 group('routing', () => {
-  bench('normalizePath', () => normalizePath('/users/a%20b/notes/42?fields=name'))
+  bench('normalizePath (canonical)', () => normalizePath('/users/42/notes/7?fields=name'))
+  bench('normalizePath (needs encoding)', () => normalizePath('/users/a%20b/notes/42/?fields=name'))
 
   const server = createServer()
   server.route('/users/:id', memoryRecordHandler())

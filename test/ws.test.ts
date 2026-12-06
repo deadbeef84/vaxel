@@ -106,6 +106,19 @@ test('subscribing to a missing record yields null, then the created value', asyn
   }
 })
 
+test('different spellings of a path share one subscription', async () => {
+  const client = await Client.connect(`ws://${host}/ws`)
+  try {
+    const sub = await client.request({ op: 'sub', path: '/users/a b/?x=1' })
+    assert.equal(sub.path, '/users/a%20b')
+    await put('/users/a%20b', 'spelled differently')
+    const [update] = await client.waitForUpdates(1)
+    assert.deepEqual(update, { type: 'update', path: '/users/a%20b', value: 'spelled differently', rev: update?.rev })
+  } finally {
+    client.close()
+  }
+})
+
 test('multiple subscribers share one watch, which stops after the last leaves', async () => {
   let watching = 0
   const store = memoryRecordHandler()

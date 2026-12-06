@@ -12,8 +12,12 @@ export type Op = 'get' | 'put' | 'patch' | 'delete' | 'sub'
 
 export interface Context<A = unknown> {
   op: Op
-  /** Normalized record path, without query string. */
-  path: string
+  /**
+   * Canonical record path, without query string: segments consistently
+   * percent-encoded, no trailing slash. Computed on first access; it is a
+   * getter, so copy a context with `deriveContext()` rather than `{ ...ctx }`.
+   */
+  readonly path: string
   /** Route params from find-my-way. */
   params: Record<string, string | undefined>
   query: Record<string, string>
