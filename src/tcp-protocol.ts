@@ -23,6 +23,7 @@
 import { Packr } from 'msgpackr'
 import { BadRequestError, PayloadTooLargeError } from './errors.ts'
 import type { Message, Reply, RequestOp } from './session.ts'
+import type { Update } from './types.ts'
 
 export const AUTH = 0
 export const GET = 1
@@ -48,6 +49,21 @@ export function encodeFrame(message: unknown[]): Buffer {
   const frame = Buffer.allocUnsafe(4 + body.length)
   frame.writeUInt32BE(body.length, 0)
   body.copy(frame, 4)
+  return frame
+}
+
+// Every subscriber of a publish receives the same Update object, so its frame
+// is encoded once and the same bytes are written to each socket.
+const updateFrames = new WeakMap<Update, Buffer>()
+
+/** Encode a session message as a complete frame. */
+export function encodeMessage(message: Message): Buffer {
+  if (!('type' in message)) return encodeFrame(toWire(message))
+  let frame = updateFrames.get(message)
+  if (!frame) {
+    frame = encodeFrame(toWire(message))
+    updateFrames.set(message, frame)
+  }
   return frame
 }
 

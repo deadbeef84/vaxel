@@ -4,7 +4,9 @@ import { WebSocketServer, type RawData, type WebSocket } from 'ws'
 import { BadRequestError, toRecordError, UnauthorizedError } from './errors.ts'
 import { normalizePath } from './path.ts'
 import type { RecordServer } from './server.ts'
-import { errorReply, Session } from './session.ts'
+import { corkPerTick } from './cork.ts'
+import { errorReply, Session, type Message } from './session.ts'
+import type { Update } from './types.ts'
 
 function parseMessage(data: RawData): unknown {
   try {
@@ -49,7 +51,7 @@ export function attachWebSocket(server: RecordServer): () => Promise<void> {
       return
     }
 
-    wss.handleUpgrade(req, socket, head, (ws) => handleConnection(server, ws, auth))
+    wss.handleUpgrade(req, socket, head, (ws) => handleConnection(server, ws, socket, auth))
   })
 
   return () =>
@@ -59,17 +61,39 @@ export function attachWebSocket(server: RecordServer): () => Promise<void> {
     })
 }
 
-function handleConnection(server: RecordServer, ws: WebSocket, auth: unknown): void {
-  const session = new Session(server, auth, (message) => {
-    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message))
-  })
+// Every subscriber of a publish receives the same Update object, so its JSON
+// is encoded once and the same bytes are sent on each connection.
+const updatePayloads = new WeakMap<Update, Buffer>()
+
+function encode(message: Message): string | Buffer {
+  if (!('type' in message)) return JSON.stringify(message)
+  let payload = updatePayloads.get(message)
+  if (!payload) {
+    payload = Buffer.from(JSON.stringify(message))
+    updatePayloads.set(message, payload)
+  }
+  return payload
+}
+
+const TEXT = { binary: false }
+
+function handleConnection(server: RecordServer, ws: WebSocket, socket: Duplex, auth: unknown): void {
+  // Cork the upgraded socket per tick so all frames sent in the same tick
+  // leave in one write, as the TCP transport does.
+  const batch = corkPerTick(socket)
+  const send = (message: Message) => {
+    if (ws.readyState !== ws.OPEN) return
+    batch()
+    ws.send(encode(message), TEXT)
+  }
+  const session = new Session(server, auth, send)
 
   ws.on('message', (data) => {
     let raw: unknown
     try {
       raw = parseMessage(data)
     } catch (err) {
-      ws.send(JSON.stringify(errorReply(null, err)))
+      send(errorReply(null, err))
       return
     }
     void session.handle(raw)

@@ -1,8 +1,12 @@
 import { deriveContext } from './context.ts'
-import type { Context, Entry, RecordHandler, Rev, Unwatch } from './types.ts'
+import type { Context, Entry, RecordHandler, Rev, Unwatch, Update } from './types.ts'
 
 export interface Subscriber {
-  send(path: string, entry: Entry | null): void
+  /**
+   * Receives a change. All subscribers of a publish get the same Update
+   * object, so transports can encode it once and reuse the bytes.
+   */
+  send(update: Update): void
 }
 
 interface SubscriberState {
@@ -73,10 +77,12 @@ export class Hub {
 
     topic.current = entry
     const rev = entry?.rev ?? null
+    let update: Update | undefined
     for (const [subscriber, state] of topic.subscribers) {
       if (!state.ready || state.lastRev === rev) continue
       state.lastRev = rev
-      subscriber.send(path, entry)
+      update ??= { type: 'update', path, value: entry?.value ?? null, rev }
+      subscriber.send(update)
     }
   }
 

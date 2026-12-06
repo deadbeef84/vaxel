@@ -13,8 +13,10 @@
 
 import { once } from 'node:events'
 import { performance } from 'node:perf_hooks'
+import type { Duplex } from 'node:stream'
 import { parseArgs } from 'node:util'
 import { WebSocket } from 'ws'
+import { corkPerTick } from '../src/cork.ts'
 import { TcpClient, type RequestOp } from '../src/index.ts'
 import { format, printTable, startServer, summarize, type ServerProcess } from './lib.ts'
 
@@ -70,6 +72,9 @@ class WsBenchClient implements BenchClient {
   onUpdate?: BenchClient['onUpdate']
   #nextId = 1
   #pending = new Map<number, (msg: any) => void>()
+  // Batch requests sent in the same tick, like TcpClient does. ws doesn't
+  // expose its socket publicly, hence `_socket`.
+  #batch: (() => void) | undefined
 
   constructor(host: string) {
     this.ws = new WebSocket(`ws://${host}/ws`, { perMessageDeflate: false })
@@ -89,6 +94,8 @@ class WsBenchClient implements BenchClient {
     const id = this.#nextId++
     return new Promise((resolve) => {
       this.#pending.set(id, resolve)
+      this.#batch ??= corkPerTick((this.ws as unknown as { _socket: Duplex })._socket)
+      this.#batch()
       this.ws.send(JSON.stringify({ id, ...msg }))
     })
   }

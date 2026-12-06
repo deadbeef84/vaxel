@@ -2,7 +2,8 @@ import net from 'node:net'
 import { BadRequestError, UnauthorizedError } from './errors.ts'
 import type { RecordServer } from './server.ts'
 import { errorReply, Session, type Message } from './session.ts'
-import { AUTH, encodeFrame, FrameDecoder, OP_NAMES, REPLY, toWire } from './tcp-protocol.ts'
+import { corkPerTick } from './cork.ts'
+import { AUTH, encodeFrame, encodeMessage, FrameDecoder, OP_NAMES, REPLY } from './tcp-protocol.ts'
 
 export interface TcpTransport {
   server: net.Server
@@ -33,22 +34,14 @@ function handleSocket(server: RecordServer, socket: net.Socket): void {
   socket.setNoDelay(true)
   socket.on('error', () => {})
 
-  // Batch all frames written in the same tick into one syscall.
-  let corked = false
-  const uncork = () => {
-    corked = false
-    socket.uncork()
-  }
-  const write = (frame: unknown[]) => {
+  const batch = corkPerTick(socket)
+  const writeFrame = (frame: Buffer) => {
     if (!socket.writable) return
-    if (!corked) {
-      corked = true
-      socket.cork()
-      process.nextTick(uncork)
-    }
-    socket.write(encodeFrame(frame))
+    batch()
+    socket.write(frame)
   }
-  const send = (message: Message) => write(toWire(message))
+  const write = (frame: unknown[]) => writeFrame(encodeFrame(frame))
+  const send = (message: Message) => writeFrame(encodeMessage(message))
 
   // Without an auth handler the connection is usable immediately (an AUTH frame is still accepted).
   let session: Session | null = server.auth ? null : new Session(server, undefined, send)

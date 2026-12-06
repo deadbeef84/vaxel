@@ -115,6 +115,7 @@ Connect to `/ws` (configurable with `wsPath`). Every message is JSON. Requests c
 
 - Pushes use the canonical path, returned in the `sub` reply: query string dropped, trailing slash removed, segments consistently percent-encoded.
 - Each rev is delivered at most once per subscriber, so a write that the server publishes and the handler's `watch` also reports arrives only once.
+- The server writes all frames for a connection produced in the same tick in one socket write, and encodes each update once, however many subscribers receive it.
 - After a reconnect, subscribe again with the last rev you saw. You only receive the value if it changed.
 
 ## Binary TCP protocol
@@ -143,7 +144,7 @@ Each frame is a MessagePack array whose first element is a type code. Absent opt
 - Record values are MessagePack values, so binary data (`Buffer`/`Uint8Array`) survives the round trip. Handlers that store JSON, like the sqlite handler, still need JSON-compatible values.
 - When the server has an `AuthenticationHandler`, the first frame must be `AUTH`. Frames sent right behind it are held until it succeeds. A failed `AUTH`, or any other frame first, gets an `ERROR` and the connection is closed. Without an auth handler, `AUTH` is optional.
 - An oversized frame (over `bodyLimit`) or undecodable MessagePack is answered with an `ERROR`, and the connection is closed because the stream can't be resynchronized. Request-level errors leave the connection open.
-- Both ends batch all frames written in the same tick into one socket write.
+- Both ends batch all frames written in the same tick into one socket write. Each update is encoded once and the same bytes go to every subscriber.
 
 `TcpClient` speaks the protocol:
 
@@ -181,6 +182,8 @@ node bench/micro.ts --filter hub
 node bench/http.ts --duration 10 --connections 100 --pipelining 1 --filter sqlite
 node bench/realtime.ts --transport ws,tcp --duration 10 --connections 50 --depth 10 --subscribers 1,100,1000 --rate 100 --filter fan-out
 ```
+
+Both benchmark clients batch the requests they send in the same tick (`TcpClient` does this itself; the WebSocket bench client corks its socket), because unbatched writes make the load generator the bottleneck long before the server.
 
 Caveat: each load generator is a single Node process. At high request rates or with many subscribers, it can saturate before the server does. Watch the CPU usage of both processes before reading the numbers as the server's limit.
 

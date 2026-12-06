@@ -53,7 +53,7 @@ for (const n of [1, 100, 10_000]) {
   const hub = new Hub()
   const handler = { get: async () => null }
   for (let i = 0; i < n; i++) {
-    const subscriber: Subscriber = { send: (_path, entry) => do_not_optimize(entry) }
+    const subscriber: Subscriber = { send: (update) => do_not_optimize(update) }
     await hub.subscribe(ctx('/hot'), handler, subscriber)
   }
   hubs.set(n, hub)

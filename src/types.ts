@@ -8,6 +8,14 @@ export interface Entry<T = unknown> {
   rev: Rev
 }
 
+/** A change pushed to subscribers. `value` and `rev` are null when the record was deleted. */
+export interface Update {
+  type: 'update'
+  path: string
+  value: unknown
+  rev: Rev | null
+}
+
 export type Op = 'get' | 'put' | 'patch' | 'delete' | 'sub'
 
 export interface Context<A = unknown> {

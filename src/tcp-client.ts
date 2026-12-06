@@ -1,5 +1,6 @@
 import { EventEmitter, once } from 'node:events'
 import net from 'node:net'
+import { corkPerTick } from './cork.ts'
 import type { ErrorReply, Message, Reply, RequestOp, Update } from './session.ts'
 import { AUTH, encodeFrame, FrameDecoder, fromWire, OP_CODES } from './tcp-protocol.ts'
 import type { Rev } from './types.ts'
@@ -36,11 +37,12 @@ export class TcpClient extends EventEmitter<{ update: [Update]; close: [] }> {
   readonly socket: net.Socket
   #nextId = 1
   readonly #pending = new Map<number, { resolve: (reply: Reply) => void; reject: (err: Error) => void }>()
-  #corked = false
+  readonly #batch: () => void
 
   private constructor(socket: net.Socket, maxFrameSize: number) {
     super()
     this.socket = socket
+    this.#batch = corkPerTick(socket)
     socket.setNoDelay(true)
 
     const decoder = new FrameDecoder(maxFrameSize)
@@ -108,15 +110,8 @@ export class TcpClient extends EventEmitter<{ update: [Update]; close: [] }> {
     return new Promise((resolve, reject) => {
       if (this.socket.destroyed) return reject(new Error('Connection closed'))
       this.#pending.set(id, { resolve, reject })
-      // Batch requests issued in the same tick into one write.
-      if (!this.#corked) {
-        this.#corked = true
-        this.socket.cork()
-        process.nextTick(() => {
-          this.#corked = false
-          this.socket.uncork()
-        })
-      }
+      // Requests issued in the same tick go out in one write.
+      this.#batch()
       this.socket.write(encodeFrame([type, id, ...args]))
     })
   }

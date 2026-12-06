@@ -2,7 +2,9 @@ import { BadRequestError, toRecordError } from './errors.ts'
 import type { Subscriber } from './hub.ts'
 import { normalizePath } from './path.ts'
 import type { RecordServer } from './server.ts'
-import type { Rev } from './types.ts'
+import type { Rev, Update } from './types.ts'
+
+export type { Update }
 
 export type RequestOp = 'get' | 'put' | 'patch' | 'delete' | 'sub' | 'unsub'
 
@@ -27,13 +29,6 @@ export interface ErrorReply {
   id: unknown
   ok: false
   error: { code: string; message: string }
-}
-
-export interface Update {
-  type: 'update'
-  path: string
-  value: unknown
-  rev: Rev | null
 }
 
 /** Everything a session sends. Transports encode these as they like (JSON objects, msgpack arrays). */
@@ -72,9 +67,7 @@ export class Session {
     this.#server = server
     this.#auth = auth
     this.#send = send
-    this.#subscriber = {
-      send: (path, entry) => send({ type: 'update', path, value: entry?.value ?? null, rev: entry?.rev ?? null }),
-    }
+    this.#subscriber = { send }
   }
 
   /** Validate and run one decoded request; the reply (or error) goes to `send`. */
