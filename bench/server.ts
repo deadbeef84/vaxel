@@ -3,7 +3,7 @@
 //
 //   node bench/server.ts [--auth] [--port 0]
 //
-// Prints `{"port":<n>}` on stdout once listening.
+// Prints `{"port":<n>,"tcpPort":<n>}` on stdout once listening.
 
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -32,7 +32,8 @@ server.route('/mem/:id', memoryRecordHandler())
 server.route('/sql/:id', sqliteRecordHandler({ db, table: 'records' }))
 
 const { port } = await server.listen(Number(values.port), '127.0.0.1')
-process.stdout.write(`${JSON.stringify({ port })}\n`)
+const { port: tcpPort } = await server.listenTcp(0, '127.0.0.1')
+process.stdout.write(`${JSON.stringify({ port, tcpPort })}\n`)
 
 const shutdown = async () => {
   await server.close()

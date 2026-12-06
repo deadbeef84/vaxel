@@ -30,7 +30,7 @@ export interface Context<A = unknown> {
 
 /** Transport-neutral view of an incoming request. */
 export interface AuthRequest {
-  transport: 'http' | 'ws'
+  transport: 'http' | 'ws' | 'tcp'
   headers: IncomingHttpHeaders
   url: string
   remoteAddress?: string

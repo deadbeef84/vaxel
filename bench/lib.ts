@@ -3,7 +3,10 @@ import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 
 export interface ServerProcess {
+  /** HTTP and WebSocket address, `127.0.0.1:<port>`. */
   host: string
+  /** Port of the binary TCP protocol. */
+  tcpPort: number
   close(): Promise<void>
 }
 
@@ -19,10 +22,11 @@ export async function startServer(args: string[] = []): Promise<ServerProcess> {
       throw new Error(`Benchmark server exited with code ${code}`)
     }),
   ])) as [string]
-  const { port } = JSON.parse(line) as { port: number }
+  const { port, tcpPort } = JSON.parse(line) as { port: number; tcpPort: number }
 
   return {
     host: `127.0.0.1:${port}`,
+    tcpPort,
     async close() {
       if (child.exitCode !== null) return
       child.kill('SIGTERM')

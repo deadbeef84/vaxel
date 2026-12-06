@@ -14,13 +14,14 @@
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "example": "node examples/basic.ts",
-    "bench": "node bench/micro.ts && node bench/http.ts && node bench/ws.ts",
+    "bench": "node bench/micro.ts && node bench/http.ts && node bench/realtime.ts",
     "bench:micro": "node bench/micro.ts",
     "bench:http": "node bench/http.ts",
-    "bench:ws": "node bench/ws.ts"
+    "bench:realtime": "node bench/realtime.ts"
   },
   "dependencies": {
     "find-my-way": "^9.10.2",
+    "msgpackr": "^1.12.1",
     "ws": "^8.23.1"
   },
   "devDependencies": {

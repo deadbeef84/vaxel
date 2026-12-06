@@ -8,6 +8,7 @@ import { mergePatch } from './merge-patch.ts'
 import { normalizePath } from './path.ts'
 import { deriveContext, RequestContext } from './context.ts'
 import type { AuthenticationHandler, AuthRequest, Context, Entry, Op, RecordHandler, Rev } from './types.ts'
+import { createTcpTransport, type TcpTransport } from './tcp.ts'
 import { attachWebSocket } from './ws.ts'
 
 export interface ServerOptions {
@@ -49,6 +50,7 @@ export class RecordServer {
   readonly options: Required<Omit<ServerOptions, 'auth'>>
 
   readonly #closeWebSocket: () => Promise<void>
+  readonly #tcp: TcpTransport
 
   constructor(options: ServerOptions = {}) {
     this.auth = options.auth
@@ -58,6 +60,7 @@ export class RecordServer {
     }
     this.http = http.createServer(createHttpHandler(this))
     this.#closeWebSocket = attachWebSocket(this)
+    this.#tcp = createTcpTransport(this)
   }
 
   /** Register a record handler for a find-my-way route pattern, e.g. `/users/:id`. */
@@ -165,9 +168,22 @@ export class RecordServer {
     })
   }
 
+  /** Listen for the binary TCP protocol (see tcp-protocol.ts) on its own port. */
+  listenTcp(port = 0, host?: string): Promise<AddressInfo> {
+    const tcp = this.#tcp.server
+    return new Promise((resolve, reject) => {
+      tcp.once('error', reject)
+      tcp.listen(port, host, () => {
+        tcp.off('error', reject)
+        resolve(tcp.address() as AddressInfo)
+      })
+    })
+  }
+
   async close(): Promise<void> {
-    await this.#closeWebSocket()
+    await Promise.all([this.#closeWebSocket(), this.#tcp.close()])
     this.hub.close()
+    if (!this.http.listening) return
     await new Promise<void>((resolve, reject) => {
       this.http.close((err) => (err ? reject(err) : resolve()))
       this.http.closeAllConnections()

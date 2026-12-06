@@ -1,6 +1,6 @@
 # record-server
 
-A real-time record server. Records are addressed by path, like a web server, and each route is served by a **`RecordHandler`** that can be backed by any store. Clients read and write records over HTTP or WebSocket and can subscribe to records to get every change pushed to them.
+A real-time record server. Records are addressed by path, like a web server, and each route is served by a **`RecordHandler`** that can be backed by any store. Clients read and write records over HTTP, WebSocket or a binary TCP protocol, and can subscribe to records to get every change pushed to them.
 
 ```ts
 import { createServer, memoryRecordHandler, bearerAuth } from './src/index.ts'
@@ -10,7 +10,7 @@ server.route('/users/:id', memoryRecordHandler())
 await server.listen(3000)
 ```
 
-Requires Node 24+ (native TypeScript, `node:sqlite`). Routing uses [`find-my-way`](https://github.com/delvedor/find-my-way); the WebSocket transport uses [`ws`](https://github.com/websockets/ws).
+Requires Node 24+ (native TypeScript, `node:sqlite`). Routing uses [`find-my-way`](https://github.com/delvedor/find-my-way); the WebSocket transport uses [`ws`](https://github.com/websockets/ws); the TCP protocol encodes with [`msgpackr`](https://github.com/kriszyp/msgpackr).
 
 ```bash
 npm test             # node --test
@@ -72,7 +72,7 @@ interface AuthenticationHandler<A> {
 ```
 
 - One per server: `createServer({ auth })`. Without it every request is anonymous and allowed.
-- HTTP requests are authenticated individually. WebSocket connections are authenticated once at upgrade, and the resulting identity applies to every message on that connection. A failed upgrade gets an HTTP 401 and no socket.
+- HTTP requests are authenticated individually. WebSocket connections are authenticated once at upgrade, and the resulting identity applies to every message on that connection. A failed upgrade gets an HTTP 401 and no socket. TCP connections authenticate with an `AUTH` frame whose token reaches `authenticate` as an `Authorization: Bearer <token>` header (`transport: 'tcp'`), so the same handler covers all three transports.
 - `authorize` runs before every operation, `sub` included, and sees the full context (`op`, `path`, `params`, `auth`). Record handlers can apply finer rules using `ctx.auth`.
 - Throw `UnauthorizedError(message, challenge)` from `authenticate` to set `WWW-Authenticate`.
 
@@ -117,20 +117,60 @@ Connect to `/ws` (configurable with `wsPath`). Every message is JSON. Requests c
 - Each rev is delivered at most once per subscriber, so a write that the server publishes and the handler's `watch` also reports arrives only once.
 - After a reconnect, subscribe again with the last rev you saw. You only receive the value if it changed.
 
+## Binary TCP protocol
+
+`server.listenTcp(port)` opens a raw TCP listener on its own port. It serves the same operations as the WebSocket transport with binary framing:
+
+```
+frame = uint32 big-endian length, then that many bytes of MessagePack
+```
+
+Each frame is a MessagePack array whose first element is a type code. Absent optional fields are nil.
+
+| Direction | Frame |
+|---|---|
+| client → server | `[0 AUTH, id, token]` |
+| | `[1 GET, id, path, rev?]` |
+| | `[2 PUT, id, path, rev?, value]` |
+| | `[3 PATCH, id, path, rev?, patch]` |
+| | `[4 DELETE, id, path, rev?]` |
+| | `[5 SUB, id, path, rev?]` |
+| | `[6 UNSUB, id, path]` |
+| server → client | `[16 REPLY, id, value, rev, flags, path]`: flags bit 0 = unchanged |
+| | `[17 ERROR, id, code, message]` |
+| | `[18 UPDATE, path, value, rev]`: value and rev nil = deleted |
+
+- Record values are MessagePack values, so binary data (`Buffer`/`Uint8Array`) survives the round trip. Handlers that store JSON, like the sqlite handler, still need JSON-compatible values.
+- When the server has an `AuthenticationHandler`, the first frame must be `AUTH`. Frames sent right behind it are held until it succeeds. A failed `AUTH`, or any other frame first, gets an `ERROR` and the connection is closed. Without an auth handler, `AUTH` is optional.
+- An oversized frame (over `bodyLimit`) or undecodable MessagePack is answered with an `ERROR`, and the connection is closed because the stream can't be resynchronized. Request-level errors leave the connection open.
+- Both ends batch all frames written in the same tick into one socket write.
+
+`TcpClient` speaks the protocol:
+
+```ts
+import { TcpClient } from './src/index.ts'
+
+const client = await TcpClient.connect({ port: 4000, token: 'secret' })
+const { value, rev } = await client.put('/users/1', { name: 'Ada' })
+client.on('update', ({ path, value, rev }) => console.log(path, value, rev))
+await client.sub('/users/1', rev)            // replies { unchanged: true } if still at rev
+await client.put('/users/1', { name: 'X' }, 'stale').catch((err) => err.code) // 'conflict'
+```
+
 ## Benchmarks
 
 ```bash
 npm run bench          # all three below
 npm run bench:micro    # in-process hot paths (mitata)
 npm run bench:http     # HTTP load (autocannon)
-npm run bench:ws       # WebSocket requests and subscription fan-out
+npm run bench:realtime # WebSocket vs TCP: requests and subscription fan-out
 ```
 
 | Suite | What it measures |
 |---|---|
 | `bench/micro.ts` | Path normalization and route lookup, merge patch, `Hub.publish` fan-out to 1/100/10k subscribers, memory and sqlite handler get/put, and `server.execute` with and without `authorize`. No network. |
 | `bench/http.ts` | GET (200, 304, with bearer auth), PUT and PATCH against the memory and sqlite handlers. |
-| `bench/ws.ts` | **Requests**: get/put/sub+unsub ops/s with several requests in flight per connection. **Fan-out**: one writer and N subscribers, each on its own connection. It measures write-to-delivery latency at a fixed write rate, and delivery throughput with the writer at full speed. |
+| `bench/realtime.ts` | Runs every scenario over WebSocket and over TCP, then prints a side-by-side comparison. **Requests**: get/put/sub+unsub ops/s with several requests in flight per connection. **Fan-out**: one writer and N subscribers, each on its own connection. It measures write-to-delivery latency at a fixed write rate, and delivery throughput with the writer at full speed. |
 
 The load benchmarks start [`bench/server.ts`](bench/server.ts) in a child process, with a memory route at `/mem/:id` and a sqlite route (WAL, file in a temp directory) at `/sql/:id`. That way the load generator and the server don't share an event loop. Latencies are recorded per request with sub-millisecond resolution. autocannon's own histogram only has whole milliseconds and skips 304s.
 
@@ -139,7 +179,7 @@ Options (all optional):
 ```bash
 node bench/micro.ts --filter hub
 node bench/http.ts --duration 10 --connections 100 --pipelining 1 --filter sqlite
-node bench/ws.ts --duration 10 --connections 50 --depth 10 --subscribers 1,100,1000 --rate 100 --filter fan-out
+node bench/realtime.ts --transport ws,tcp --duration 10 --connections 50 --depth 10 --subscribers 1,100,1000 --rate 100 --filter fan-out
 ```
 
 Caveat: each load generator is a single Node process. At high request rates or with many subscribers, it can saturate before the server does. Watch the CPU usage of both processes before reading the numbers as the server's limit.

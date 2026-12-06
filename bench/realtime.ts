@@ -1,0 +1,327 @@
+// Real-time transport benchmarks, run identically over WebSocket (JSON text
+// frames) and the binary TCP protocol (length-prefixed MessagePack), against
+// a server in a child process:
+//
+// - requests: ops/s and latency for get/put/sub+unsub, with several requests
+//   in flight per connection.
+// - fan-out: one writer, N subscribers each on its own connection. Measures
+//   write-to-delivery latency at a fixed write rate, and delivery throughput
+//   when the writer goes as fast as it can.
+//
+//   node bench/realtime.ts [--transport ws,tcp] [--duration 5] [--connections 50] [--depth 10]
+//                          [--subscribers 1,100,1000] [--rate 100] [--filter <regex>]
+
+import { once } from 'node:events'
+import { performance } from 'node:perf_hooks'
+import { parseArgs } from 'node:util'
+import { WebSocket } from 'ws'
+import { TcpClient, type RequestOp } from '../src/index.ts'
+import { format, printTable, startServer, summarize, type ServerProcess } from './lib.ts'
+
+const { values } = parseArgs({
+  options: {
+    transport: { type: 'string', default: 'ws,tcp' },
+    duration: { type: 'string', default: '5' },
+    connections: { type: 'string', default: '50' },
+    depth: { type: 'string', default: '10' },
+    subscribers: { type: 'string', default: '1,100,1000' },
+    rate: { type: 'string', default: '100' },
+    filter: { type: 'string' },
+  },
+})
+
+type Transport = 'ws' | 'tcp'
+const transports = values.transport.split(',') as Transport[]
+const duration = Number(values.duration) * 1000
+const connections = Number(values.connections)
+const depth = Number(values.depth)
+const subscriberCounts = values.subscribers.split(',').map(Number)
+const rate = Number(values.rate)
+const filter = values.filter ? new RegExp(values.filter, 'i') : undefined
+const selected = (name: string) => !filter || filter.test(name)
+
+const KEYS = 1000
+const value = { name: 'Ada Lovelace', email: 'ada@example.com', roles: ['admin', 'editor'], n: 1 }
+const randomKey = () => Math.floor(Math.random() * KEYS)
+
+// --- clients ----------------------------------------------------------------
+
+interface Request {
+  op: RequestOp
+  path: string
+  rev?: string
+  value?: unknown
+}
+
+interface Reply {
+  ok: boolean
+  rev?: string | null
+}
+
+/** The subset both transports share, so scenarios are written once. */
+interface BenchClient {
+  request(msg: Request): Promise<Reply>
+  onUpdate?: (update: { path: string; value: any; rev: string | null }) => void
+  close(): void
+}
+
+class WsBenchClient implements BenchClient {
+  readonly ws: WebSocket
+  onUpdate?: BenchClient['onUpdate']
+  #nextId = 1
+  #pending = new Map<number, (msg: any) => void>()
+
+  constructor(host: string) {
+    this.ws = new WebSocket(`ws://${host}/ws`, { perMessageDeflate: false })
+    this.ws.on('message', (data) => {
+      const msg = JSON.parse(data.toString())
+      if (msg.type === 'update') {
+        this.onUpdate?.(msg)
+      } else {
+        const resolve = this.#pending.get(msg.id)
+        this.#pending.delete(msg.id)
+        resolve?.(msg)
+      }
+    })
+  }
+
+  request(msg: Request): Promise<Reply> {
+    const id = this.#nextId++
+    return new Promise((resolve) => {
+      this.#pending.set(id, resolve)
+      this.ws.send(JSON.stringify({ id, ...msg }))
+    })
+  }
+
+  close(): void {
+    this.ws.terminate()
+  }
+}
+
+class TcpBenchClient implements BenchClient {
+  readonly client: TcpClient
+  onUpdate?: BenchClient['onUpdate']
+
+  constructor(client: TcpClient) {
+    this.client = client
+    client.on('update', (update) => this.onUpdate?.(update))
+  }
+
+  request(msg: Request): Promise<Reply> {
+    return this.client.request(msg.op, msg.path, msg).catch(() => ({ ok: false }))
+  }
+
+  close(): void {
+    this.client.close()
+  }
+}
+
+async function connect(server: ServerProcess, transport: Transport): Promise<BenchClient> {
+  if (transport === 'tcp') {
+    return new TcpBenchClient(await TcpClient.connect({ port: server.tcpPort }))
+  }
+  const client = new WsBenchClient(server.host)
+  await once(client.ws, 'open')
+  return client
+}
+
+async function connectAll(server: ServerProcess, transport: Transport, count: number): Promise<BenchClient[]> {
+  const clients: BenchClient[] = []
+  // Connect in batches to avoid overflowing the listen backlog.
+  for (let i = 0; i < count; i += 100) {
+    clients.push(...(await Promise.all(Array.from({ length: Math.min(100, count - i) }, () => connect(server, transport)))))
+  }
+  return clients
+}
+
+// --- requests ---------------------------------------------------------------
+
+interface RequestScenario {
+  name: string
+  op: (client: BenchClient) => Promise<boolean>
+}
+
+let memRev = ''
+
+const requestScenarios: RequestScenario[] = [
+  { name: 'get memory', op: async (c) => (await c.request({ op: 'get', path: '/mem/1' })).ok },
+  { name: 'get memory, unchanged', op: async (c) => (await c.request({ op: 'get', path: '/mem/1', rev: memRev })).ok },
+  { name: `put memory, ${KEYS} keys`, op: async (c) => (await c.request({ op: 'put', path: `/mem/${randomKey()}`, value })).ok },
+  { name: 'get sqlite', op: async (c) => (await c.request({ op: 'get', path: '/sql/1' })).ok },
+  { name: `put sqlite, ${KEYS} keys`, op: async (c) => (await c.request({ op: 'put', path: `/sql/${randomKey()}`, value })).ok },
+  {
+    name: 'sub + unsub (topic open/close)',
+    op: async (c) => {
+      const path = `/mem/${randomKey()}`
+      const sub = await c.request({ op: 'sub', path })
+      const unsub = await c.request({ op: 'unsub', path })
+      return sub.ok && unsub.ok
+    },
+  },
+]
+
+interface Row {
+  transport: Transport
+  name: string
+  opsPerSec: number
+  cells: Record<string, string>
+}
+
+async function runRequests(server: ServerProcess, transport: Transport): Promise<Row[]> {
+  const rows: Row[] = []
+  const clients = await connectAll(server, transport, connections)
+  try {
+    memRev = (await clients[0]!.request({ op: 'put', path: '/mem/1', value })).rev!
+    await clients[0]!.request({ op: 'put', path: '/sql/1', value })
+
+    for (const scenario of requestScenarios.filter((s) => selected(s.name))) {
+      process.stderr.write(`running ${transport} ${scenario.name}…\n`)
+      const latencies: number[] = []
+      let failed = 0
+      const deadline = performance.now() + duration
+      const started = performance.now()
+
+      const loop = async (client: BenchClient) => {
+        while (performance.now() < deadline) {
+          const t0 = performance.now()
+          const success = await scenario.op(client)
+          latencies.push(performance.now() - t0)
+          if (!success) failed++
+        }
+      }
+      await Promise.all(clients.flatMap((client) => Array.from({ length: depth }, () => loop(client))))
+
+      const opsPerSec = latencies.length / ((performance.now() - started) / 1000)
+      const latency = summarize(latencies)
+      rows.push({
+        transport,
+        name: scenario.name,
+        opsPerSec,
+        cells: {
+          'ops/s': format.int(opsPerSec),
+          'p50 ms': format.ms(latency.p50),
+          'p99 ms': format.ms(latency.p99),
+          'max ms': format.ms(latency.max),
+          ops: format.int(latencies.length),
+          failed: format.int(failed),
+        },
+      })
+    }
+  } finally {
+    for (const client of clients) client.close()
+  }
+  return rows
+}
+
+// --- fan-out ----------------------------------------------------------------
+
+async function runFanOut(server: ServerProcess, transport: Transport, subscribers: number, writeRate: number): Promise<Row> {
+  const path = `/mem/fanout-${transport}-${subscribers}-${writeRate}`
+  const writer = await connect(server, transport)
+  const clients = await connectAll(server, transport, subscribers)
+
+  const latencies: number[] = []
+  let writes = 0
+  try {
+    await writer.request({ op: 'put', path, value: { t: 0 } })
+    await Promise.all(clients.map((c) => c.request({ op: 'sub', path })))
+    for (const client of clients) {
+      client.onUpdate = (msg) => {
+        if (msg.value?.t) latencies.push(performance.now() - msg.value.t)
+      }
+    }
+
+    const deadline = performance.now() + duration
+    const started = performance.now()
+    if (writeRate > 0) {
+      const interval = 1000 / writeRate
+      while (performance.now() < deadline) {
+        const next = started + (writes + 1) * interval
+        void writer.request({ op: 'put', path, value: { t: performance.now(), seq: writes } })
+        writes++
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, next - performance.now())))
+      }
+    } else {
+      while (performance.now() < deadline) {
+        await writer.request({ op: 'put', path, value: { t: performance.now(), seq: writes } })
+        writes++
+      }
+    }
+
+    // Let in-flight deliveries drain.
+    const expected = writes * subscribers
+    const drainDeadline = performance.now() + 5000
+    while (latencies.length < expected && performance.now() < drainDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const elapsed = (performance.now() - started) / 1000
+
+    const latency = summarize(latencies)
+    const deliveriesPerSec = latencies.length / elapsed
+    return {
+      transport,
+      name: `${subscribers} subscribers, ${writeRate > 0 ? `${writeRate} writes/s` : 'max writes'}`,
+      opsPerSec: deliveriesPerSec,
+      cells: {
+        'writes/s': format.int(writes / (duration / 1000)),
+        'deliveries/s': format.int(deliveriesPerSec),
+        'p50 ms': format.ms(latency.p50),
+        'p99 ms': format.ms(latency.p99),
+        'max ms': format.ms(latency.max),
+        missed: format.int(expected - latencies.length),
+      },
+    }
+  } finally {
+    writer.close()
+    for (const client of clients) client.close()
+  }
+}
+
+// --- main -------------------------------------------------------------------
+
+function print(title: string, rows: Row[]): void {
+  printTable(
+    title,
+    rows.map((r) => ({ transport: r.transport, scenario: r.name, ...r.cells })),
+  )
+}
+
+/** Side-by-side throughput when both transports ran. */
+function compare(title: string, rows: Row[], unit: string): void {
+  const names = [...new Set(rows.map((r) => r.name))]
+  const find = (t: Transport, n: string) => rows.find((r) => r.transport === t && r.name === n)
+  const out = names.flatMap((name) => {
+    const ws = find('ws', name)
+    const tcp = find('tcp', name)
+    if (!ws || !tcp) return []
+    return [{ scenario: name, [`ws ${unit}`]: format.int(ws.opsPerSec), [`tcp ${unit}`]: format.int(tcp.opsPerSec), 'tcp / ws': `${(tcp.opsPerSec / ws.opsPerSec).toFixed(2)}×` }]
+  })
+  if (out.length) printTable(title, out)
+}
+
+const server = await startServer()
+try {
+  const requestRows: Row[] = []
+  const fanOutRows: Row[] = []
+
+  for (const transport of transports) {
+    if (requestScenarios.some((s) => selected(s.name))) {
+      requestRows.push(...(await runRequests(server, transport)))
+    }
+    if (selected('fan-out')) {
+      for (const subscribers of subscriberCounts) {
+        for (const writeRate of [rate, 0]) {
+          process.stderr.write(`running ${transport} fan-out to ${subscribers} subscribers, ${writeRate || 'max'} writes/s…\n`)
+          fanOutRows.push(await runFanOut(server, transport, subscribers, writeRate))
+        }
+      }
+    }
+  }
+
+  print(`Requests — ${connections} connections × ${depth} in flight, ${duration / 1000}s each`, requestRows)
+  print(`Fan-out — one writer, one connection per subscriber, ${duration / 1000}s each`, fanOutRows)
+  compare('Requests: TCP vs WebSocket', requestRows, 'ops/s')
+  compare('Fan-out: TCP vs WebSocket', fanOutRows, 'deliveries/s')
+} finally {
+  await server.close()
+}
