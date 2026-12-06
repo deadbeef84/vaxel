@@ -1,0 +1,40 @@
+import { UnauthorizedError } from '../errors.ts'
+import type { AuthenticationHandler, AuthRequest, Context } from '../types.ts'
+
+export interface BearerAuthOptions<A> {
+  /** Resolve a token to an identity, or `null` if it is invalid. */
+  verify(token: string, req: AuthRequest): A | null | Promise<A | null>
+  authorize?(ctx: Context<A>): boolean | Promise<boolean>
+  /** Accept `?token=` in the URL (browsers can't set headers on WebSockets). Default true. */
+  queryToken?: boolean
+  realm?: string
+}
+
+function readToken(req: AuthRequest, queryToken: boolean): string | null {
+  const header = req.headers.authorization
+  if (header) {
+    const match = /^Bearer\s+(.+)$/i.exec(header)
+    return match?.[1]?.trim() ?? null
+  }
+  if (queryToken) {
+    const q = req.url.indexOf('?')
+    if (q !== -1) return new URLSearchParams(req.url.slice(q + 1)).get('token')
+  }
+  return null
+}
+
+export function bearerAuth<A>(options: BearerAuthOptions<A>): AuthenticationHandler<A> {
+  const challenge = `Bearer realm="${options.realm ?? 'records'}"`
+  const queryToken = options.queryToken ?? true
+
+  return {
+    async authenticate(req) {
+      const token = readToken(req, queryToken)
+      if (!token) throw new UnauthorizedError('Missing bearer token', challenge)
+      const identity = await options.verify(token, req)
+      if (identity === null) throw new UnauthorizedError('Invalid bearer token', challenge)
+      return identity
+    },
+    authorize: options.authorize,
+  }
+}

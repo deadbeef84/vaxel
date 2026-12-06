@@ -1,0 +1,121 @@
+# record-server
+
+A real-time record server. Records are addressed by path, like a web server, and each route is served by a **`RecordHandler`** that can be backed by any store. Clients read and write records over HTTP or WebSocket and can subscribe to records to get every change pushed to them.
+
+```ts
+import { createServer, memoryRecordHandler, bearerAuth } from './src/index.ts'
+
+const server = createServer({ auth: bearerAuth({ verify: (token) => lookupUser(token) }) })
+server.route('/users/:id', memoryRecordHandler())
+await server.listen(3000)
+```
+
+Requires Node 24+ (native TypeScript, `node:sqlite`). Routing uses [`find-my-way`](https://github.com/delvedor/find-my-way); the WebSocket transport uses [`ws`](https://github.com/websockets/ws).
+
+```bash
+npm test             # node --test
+npm run typecheck    # tsc --noEmit
+npm run example      # examples/basic.ts on :3000
+```
+
+## Records and revs
+
+A record is a JSON value plus a **`rev`**: an opaque string chosen by the record handler (a counter, a UUID, a Postgres xmin, a Mongo ObjectId…). The server only ever compares revs with `===`.
+
+Clients send back the rev they hold whenever they have one:
+
+| Operation | Rev from client means |
+|---|---|
+| get / sub | "I already have this rev": the server answers *unchanged* instead of resending the value |
+| put / patch / delete | "only if the record is still at this rev": otherwise the operation fails with `conflict` |
+
+## RecordHandler
+
+```ts
+interface RecordHandler<T> {
+  get(ctx): Promise<Entry<T> | null>                 // null = does not exist
+  put?(ctx, value: T): Promise<Entry<T>>             // create or replace
+  patch?(ctx, patch: unknown): Promise<Entry<T>>     // optional, see below
+  delete?(ctx): Promise<void>
+  watch?(ctx, emit: (entry: Entry<T> | null) => void): Unwatch | Promise<Unwatch>
+}
+```
+
+- `ctx` carries `op`, `path` (canonical record path), `params` (route params), `query`, `rev` (client's rev, if any), `auth` (identity) and `signal` (aborted when the client goes away).
+- `put` and `delete` must throw `ConflictError` when `ctx.rev` is set and doesn't match the stored rev.
+- Missing `put`/`delete` makes the operation return `method_not_allowed`. Without `patch`, the server applies an [RFC 7396 merge patch](https://www.rfc-editor.org/rfc/rfc7396) itself: `get`, merge, then `put` guarded by the rev it read.
+- `watch` is optional. Implement it when the store can change behind the server's back. It is started when a record gets its first subscriber and stopped after the last one leaves. Emit `null` for a deletion.
+
+Built-in handlers:
+
+- `memoryRecordHandler({ key?, store? })`: in-process `Map`. Pass the same `MemoryStore` to several handlers or servers and they see each other's writes through `watch`.
+- `sqliteRecordHandler({ db, table?, key? })`: a `node:sqlite` table holding JSON text, with UUID revs and conditional updates. No `watch`. Use it as the reference when writing other adapters.
+
+### Writing adapters for other stores
+
+| Store | rev | conditional write | `watch` |
+|---|---|---|---|
+| Postgres | `xmin` or a `rev` column | `UPDATE … WHERE key = $1 AND rev = $2` | `LISTEN`/`NOTIFY` from a trigger |
+| MongoDB | `ObjectId` or counter field | `updateOne({ _id, rev })` | change streams on `_id` |
+| Redis | counter in a hash field | `WATCH`/`MULTI` or a Lua script | keyspace notifications or pub/sub |
+
+Because the subscription hub is per process, `watch` is also how several server instances in a cluster see each other's writes.
+
+## AuthenticationHandler
+
+```ts
+interface AuthenticationHandler<A> {
+  authenticate(req: AuthRequest): Promise<A | null>     // null → 401
+  authorize?(ctx: Context<A>): boolean | Promise<boolean> // false → 403
+}
+```
+
+- One per server: `createServer({ auth })`. Without it every request is anonymous and allowed.
+- HTTP requests are authenticated individually. WebSocket connections are authenticated once at upgrade, and the resulting identity applies to every message on that connection. A failed upgrade gets an HTTP 401 and no socket.
+- `authorize` runs before every operation, `sub` included, and sees the full context (`op`, `path`, `params`, `auth`). Record handlers can apply finer rules using `ctx.auth`.
+- Throw `UnauthorizedError(message, challenge)` from `authenticate` to set `WWW-Authenticate`.
+
+`bearerAuth({ verify, authorize?, queryToken?, realm? })` reads `Authorization: Bearer <token>`. It also reads `?token=` by default, because browsers can't set headers on WebSockets.
+
+## HTTP
+
+| Request | Response |
+|---|---|
+| `GET /path` (`If-None-Match: "<rev>"`) | `200` + JSON value + `ETag`, `304` if unchanged, `404` if missing |
+| `PUT /path` JSON body (`If-Match`) | `200` + value + new `ETag` |
+| `PATCH /path` merge-patch body (`If-Match`) | `200` + value + new `ETag`, `404` if missing |
+| `DELETE /path` (`If-Match`) | `204` |
+
+The `ETag` is the rev, URI-encoded and quoted. Errors return `{ "error": { "code", "message" } }` with status `400 bad_request`, `401 unauthorized`, `403 forbidden`, `404 not_found`, `405 method_not_allowed`, `412 conflict`, `413 payload_too_large` or `500 internal`.
+
+## WebSocket
+
+Connect to `/ws` (configurable with `wsPath`). Every message is JSON. Requests carry a client-chosen `id`, which is echoed in the reply.
+
+```jsonc
+// requests
+{ "id": 1, "op": "get",    "path": "/users/1", "rev": "7" }
+{ "id": 2, "op": "put",    "path": "/users/1", "value": { "name": "Ada" }, "rev": "7" }
+{ "id": 3, "op": "patch",  "path": "/users/1", "value": { "name": null } }
+{ "id": 4, "op": "delete", "path": "/users/1" }
+{ "id": 5, "op": "sub",    "path": "/users/1", "rev": "7" }
+{ "id": 6, "op": "unsub",  "path": "/users/1" }
+
+// replies
+{ "id": 1, "ok": true, "value": { "name": "Ada" }, "rev": "8" }
+{ "id": 1, "ok": true, "unchanged": true, "rev": "7" }
+{ "id": 5, "ok": true, "path": "/users/1", "value": null, "rev": null }   // record doesn't exist (yet)
+{ "id": 2, "ok": false, "error": { "code": "conflict", "message": "Revision mismatch" } }
+
+// pushed to subscribers
+{ "type": "update", "path": "/users/1", "value": { "name": "Ada" }, "rev": "9" }
+{ "type": "update", "path": "/users/1", "value": null, "rev": null }      // deleted
+```
+
+- Pushes use the canonical path, returned in the `sub` reply: query string dropped, trailing slash removed, segments consistently percent-encoded.
+- Each rev is delivered at most once per subscriber, so a write that the server publishes and the handler's `watch` also reports arrives only once.
+- After a reconnect, subscribe again with the last rev you saw. You only receive the value if it changed.
+
+## Not yet
+
+Token refresh on long-lived sockets, listing and querying collections, `POST` to create records under a collection, and a client SDK.
