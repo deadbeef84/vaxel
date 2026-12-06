@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { BadRequestError, MethodNotAllowedError, PayloadTooLargeError, toRecordError, UnauthorizedError } from './errors.ts'
+import { BadRequestError, MethodNotAllowedError, PayloadTooLargeError, toRecordError, UnauthorizedError } from '@records/protocol'
 import type { RecordServer } from './server.ts'
 import type { Op, Rev } from './types.ts'
 

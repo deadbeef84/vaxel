@@ -1,38 +1,7 @@
-import { BadRequestError, toRecordError } from './errors.ts'
+import { BadRequestError, toRecordError, type ErrorReply, type Message, type Reply, type Request } from '@records/protocol'
 import type { Subscriber } from './hub.ts'
 import { normalizePath } from './path.ts'
 import type { RecordServer } from './server.ts'
-import type { Rev, Update } from './types.ts'
-
-export type { Update }
-
-export type RequestOp = 'get' | 'put' | 'patch' | 'delete' | 'sub' | 'unsub'
-
-export interface Request {
-  id?: unknown
-  op: RequestOp
-  path: string
-  rev?: Rev | null
-  value?: unknown
-}
-
-export interface Reply {
-  id: unknown
-  ok: true
-  path?: string
-  value?: unknown
-  rev?: Rev | null
-  unchanged?: true
-}
-
-export interface ErrorReply {
-  id: unknown
-  ok: false
-  error: { code: string; message: string }
-}
-
-/** Everything a session sends. Transports encode these as they like (JSON objects, msgpack arrays). */
-export type Message = Reply | ErrorReply | Update
 
 const OPS = new Set<string>(['get', 'put', 'patch', 'delete', 'sub', 'unsub'])
 

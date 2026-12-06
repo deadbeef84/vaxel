@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { ConflictError } from '../errors.ts'
+import { ConflictError } from '@records/protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
 
 export interface MemoryRecordHandlerOptions {

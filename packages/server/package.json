@@ -1,0 +1,24 @@
+{
+  "name": "@records/server",
+  "version": "0.1.0",
+  "description": "Real-time record server: path-routed records with pluggable storage and subscriptions over HTTP, WebSocket and TCP",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "example": "node examples/basic.ts"
+  },
+  "dependencies": {
+    "@records/protocol": "0.1.0",
+    "find-my-way": "^9.10.2",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@records/client": "0.1.0"
+  }
+}

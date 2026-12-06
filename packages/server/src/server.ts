@@ -1,7 +1,7 @@
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import FindMyWay from 'find-my-way'
-import { BadRequestError, ConflictError, ForbiddenError, MethodNotAllowedError, NotFoundError, UnauthorizedError } from './errors.ts'
+import { BadRequestError, ConflictError, ForbiddenError, MethodNotAllowedError, NotFoundError, UnauthorizedError } from '@records/protocol'
 import { Hub, type Subscriber } from './hub.ts'
 import { createHttpHandler } from './http.ts'
 import { mergePatch } from './merge-patch.ts'

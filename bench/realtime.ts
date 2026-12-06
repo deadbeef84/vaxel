@@ -16,10 +16,9 @@ import { performance } from 'node:perf_hooks'
 import type { Duplex } from 'node:stream'
 import { parseArgs } from 'node:util'
 import { WebSocket } from 'ws'
-import { corkPerTick } from '../src/cork.ts'
-import { decode, encode, fromWire, OP_CODES, WS_SUBPROTOCOL } from '../src/binary-protocol.ts'
-import { TcpClient, type RequestOp } from '../src/index.ts'
-import { format, ownCpuTime, printTable, startServer, summarize, type ServerProcess } from './lib.ts'
+import { TcpClient } from '@records/client'
+import { decode, encode, fromWire, OP_CODES, WS_SUBPROTOCOL, type RequestOp } from '@records/protocol'
+import { corkPerTick, format, ownCpuTime, printTable, startServer, summarize, type ServerProcess } from './lib.ts'
 
 const { values } = parseArgs({
   options: {

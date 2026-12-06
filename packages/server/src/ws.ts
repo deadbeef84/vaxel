@@ -1,13 +1,21 @@
 import { STATUS_CODES } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { decode, encodeMessage, requestFromWire, WS_SUBPROTOCOL } from './binary-protocol.ts'
-import { BadRequestError, toRecordError, UnauthorizedError } from './errors.ts'
+import {
+  BadRequestError,
+  decode,
+  encodeMessage,
+  requestFromWire,
+  toRecordError,
+  UnauthorizedError,
+  WS_SUBPROTOCOL,
+  type Message,
+  type Update,
+} from '@records/protocol'
+import { corkPerTick } from './cork.ts'
 import { normalizePath } from './path.ts'
 import type { RecordServer } from './server.ts'
-import { corkPerTick } from './cork.ts'
-import { errorReply, Session, type Message } from './session.ts'
-import type { Update } from './types.ts'
+import { errorReply, Session } from './session.ts'
 
 /** How a connection's messages are encoded, chosen by subprotocol at upgrade. */
 interface Codec {

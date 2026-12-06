@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { after, before, test } from 'node:test'
 import { WebSocket } from 'ws'
-import { decode, encode, fromWire, OP_CODES, WS_SUBPROTOCOL } from '../src/binary-protocol.ts'
-import { createServer, memoryRecordHandler, TcpClient, type Message, type RequestOp, type Update } from '../src/index.ts'
+import { decode, encode, fromWire, OP_CODES, WS_SUBPROTOCOL } from '@records/protocol'
+import { TcpClient } from '@records/client'
+import { createServer, memoryRecordHandler, type Message, type RequestOp, type Update } from '../src/index.ts'
 import { Client, tick } from './helpers.ts'
 
 const server = createServer().route('/users/:id', memoryRecordHandler())

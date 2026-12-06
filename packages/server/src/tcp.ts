@@ -1,9 +1,18 @@
 import net from 'node:net'
-import { BadRequestError, UnauthorizedError } from './errors.ts'
-import type { RecordServer } from './server.ts'
-import { errorReply, Session, type Message } from './session.ts'
+import {
+  AUTH,
+  BadRequestError,
+  encodeFrame,
+  encodeMessageFrame,
+  FrameDecoder,
+  REPLY,
+  requestFromWire,
+  UnauthorizedError,
+  type Message,
+} from '@records/protocol'
 import { corkPerTick } from './cork.ts'
-import { AUTH, encodeFrame, encodeMessageFrame, FrameDecoder, REPLY, requestFromWire } from './binary-protocol.ts'
+import type { RecordServer } from './server.ts'
+import { errorReply, Session } from './session.ts'
 
 export interface TcpTransport {
   server: net.Server

@@ -1,19 +1,11 @@
 import type { IncomingHttpHeaders } from 'node:http'
+import type { Rev, Update } from '@records/protocol'
 
-/** Opaque record version, defined by the record handler. Compared with `===`. */
-export type Rev = string
+export type { Rev, Update }
 
 export interface Entry<T = unknown> {
   value: T
   rev: Rev
-}
-
-/** A change pushed to subscribers. `value` and `rev` are null when the record was deleted. */
-export interface Update {
-  type: 'update'
-  path: string
-  value: unknown
-  rev: Rev | null
 }
 
 export type Op = 'get' | 'put' | 'patch' | 'delete' | 'sub'

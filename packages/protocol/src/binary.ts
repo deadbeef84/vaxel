@@ -25,8 +25,7 @@
 
 import { Packr } from 'msgpackr'
 import { BadRequestError, PayloadTooLargeError } from './errors.ts'
-import type { Message, Reply, RequestOp } from './session.ts'
-import type { Update } from './types.ts'
+import type { Message, Reply, RequestOp, Update } from './messages.ts'
 
 export const AUTH = 0
 export const GET = 1
@@ -50,13 +49,13 @@ export const OP_NAMES: Array<RequestOp | undefined> = [undefined, 'get', 'put', 
 // useRecords: false keeps the encoding plain MessagePack, readable by any implementation.
 const packr = new Packr({ useRecords: false })
 
-/** Encode a wire array as MessagePack. */
+/** Encode a wire array as MessagePack (a Buffer in Node, a Uint8Array in browsers). */
 export function encode(message: unknown[]): Buffer {
   return packr.pack(message)
 }
 
 /** Decode one MessagePack message. */
-export function decode(body: Buffer): unknown {
+export function decode(body: Uint8Array): unknown {
   try {
     return packr.unpack(body)
   } catch {

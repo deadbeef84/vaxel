@@ -1,21 +1,42 @@
-# record-server
+# records
 
-A real-time record server. Records are addressed by path, like a web server, and each route is served by a **`RecordHandler`** that can be backed by any store. Clients read and write records over HTTP, WebSocket or a binary TCP protocol, and can subscribe to records to get every change pushed to them.
+A real-time record server and its clients. Records are addressed by path, like a web server, and each route is served by a **`RecordHandler`** that can be backed by any store. Clients read and write records over HTTP, WebSocket or a binary TCP protocol, and can subscribe to records to get every change pushed to them.
 
 ```ts
-import { createServer, memoryRecordHandler, bearerAuth } from './src/index.ts'
+import { createServer, memoryRecordHandler, bearerAuth } from '@records/server'
 
 const server = createServer({ auth: bearerAuth({ verify: (token) => lookupUser(token) }) })
 server.route('/users/:id', memoryRecordHandler())
 await server.listen(3000)
 ```
 
+```ts
+import { WebSocketClient } from '@records/client/ws'
+
+const client = await WebSocketClient.connect({ url: 'ws://localhost:3000/ws', token, encoding: 'msgpack' })
+client.on('update', ({ path, value }) => render(path, value))
+await client.sub('/users/1')
+```
+
+## Packages
+
+An npm workspace with three packages:
+
+| Package | Contents |
+|---|---|
+| [`@records/server`](packages/server) | `createServer`, record and authentication handlers, the HTTP, WebSocket and TCP transports, the subscription hub. Node only. |
+| [`@records/client`](packages/client) | `WebSocketClient` (JSON or MessagePack, standard WebSocket API, so browsers and Node) and `TcpClient` (Node). `@records/client/ws` is the browser-safe entry point without the TCP client. |
+| [`@records/protocol`](packages/protocol) | What both sides share: message types, error classes and codes, the MessagePack encoding and TCP framing. |
+
+The packages are TypeScript source, run directly by Node's type stripping, with no build step. Benchmarks live in [`bench/`](bench) at the root.
+
 Requires Node 24+ (native TypeScript, `node:sqlite`). Routing uses [`find-my-way`](https://github.com/delvedor/find-my-way); the WebSocket transport uses [`ws`](https://github.com/websockets/ws); the TCP protocol encodes with [`msgpackr`](https://github.com/kriszyp/msgpackr).
 
 ```bash
-npm test             # node --test
-npm run typecheck    # tsc --noEmit
-npm run example      # examples/basic.ts on :3000
+npm install          # links the workspace packages
+npm test             # every package's tests
+npm run typecheck    # tsc --noEmit over all packages and bench/
+npm run example      # packages/server/examples/basic.ts on :3000
 ```
 
 ## Records and revs
@@ -146,17 +167,24 @@ The same operations are available in a binary encoding: each message is a Messag
 - On TCP, an oversized frame (over `bodyLimit`) or undecodable MessagePack is answered with an `ERROR`, and the connection is closed because the stream can't be resynchronized. Request-level errors leave the connection open.
 - Both ends of a TCP connection batch all frames written in the same tick into one socket write. Each update is encoded once and the same bytes go to every subscriber.
 
-`TcpClient` speaks the TCP variant:
+## Clients
+
+`@records/client` has two clients with the same API: `get`, `put`, `patch`, `delete`, `sub`, `unsub` and the general `request(op, path, { rev, value })`. Each returns the reply (`{ value, rev, unchanged?, path? }`) or rejects with a `RequestError` whose `code` is the protocol error code. Requests are pipelined and matched by id. `on('update', …)` receives subscription updates and `on('close', …)` connection loss, which also rejects pending requests.
 
 ```ts
-import { TcpClient } from './src/index.ts'
+import { TcpClient, WebSocketClient } from '@records/client'
 
-const client = await TcpClient.connect({ port: 4000, token: 'secret' })
-const { value, rev } = await client.put('/users/1', { name: 'Ada' })
-client.on('update', ({ path, value, rev }) => console.log(path, value, rev))
-await client.sub('/users/1', rev)            // replies { unchanged: true } if still at rev
-await client.put('/users/1', { name: 'X' }, 'stale').catch((err) => err.code) // 'conflict'
+const ws = await WebSocketClient.connect({ url: 'ws://localhost:3000/ws', encoding: 'msgpack', token: 'secret' })
+const tcp = await TcpClient.connect({ port: 4000, token: 'secret' })
+
+const { value, rev } = await tcp.put('/users/1', { name: 'Ada' })
+ws.on('update', ({ path, value, rev }) => console.log(path, value, rev))
+await ws.sub('/users/1', rev)                // replies { unchanged: true } if still at rev
+await tcp.put('/users/1', { name: 'X' }, 'stale').catch((err) => err.code) // 'conflict'
 ```
+
+- `WebSocketClient` uses the global `WebSocket` (browsers, Node 22+) or the `WebSocket` option. `encoding` is `json` (default) or `msgpack`. The token goes in the `?token=` query parameter, because browsers can't set WebSocket headers.
+- `TcpClient` sends the token in an `AUTH` frame and batches requests issued in the same tick into one write.
 
 ## Benchmarks
 
@@ -189,4 +217,4 @@ Caveat: each load generator is a single Node process. At high request rates or w
 
 ## Not yet
 
-Token refresh on long-lived sockets, listing and querying collections, `POST` to create records under a collection, and a client SDK.
+Token refresh on long-lived sockets, listing and querying collections, `POST` to create records under a collection, automatic reconnect and resubscribe in the clients, and a build step to publish the packages as JavaScript.

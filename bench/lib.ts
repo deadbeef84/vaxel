@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
+import type { Duplex } from 'node:stream'
 
 export interface ServerProcess {
   /** HTTP and WebSocket address, `127.0.0.1:<port>`. */
@@ -100,4 +101,19 @@ export function printTable(title: string, rows: Array<Record<string, string>>): 
   console.log(line(columns))
   console.log(line(widths.map((w) => '-'.repeat(w))))
   for (const row of rows) console.log(line(columns.map((c) => row[c] ?? '')))
+}
+
+/** Cork `stream` on the first call in a tick and uncork at the end of it, so the tick's writes go out together. */
+export function corkPerTick(stream: Duplex): () => void {
+  let corked = false
+  const uncork = () => {
+    corked = false
+    stream.uncork()
+  }
+  return () => {
+    if (corked) return
+    corked = true
+    stream.cork()
+    process.nextTick(uncork)
+  }
 }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { ConflictError } from '../errors.ts'
+import { ConflictError } from '@records/protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
 
 export interface SqliteRecordHandlerOptions {

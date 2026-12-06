@@ -1,0 +1,22 @@
+{
+  "name": "@records/client",
+  "version": "0.1.0",
+  "description": "Clients for @records/server: TCP (Node) and WebSocket (browsers and Node)",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ws": "./src/ws.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@records/protocol": "0.1.0"
+  },
+  "devDependencies": {
+    "@records/server": "0.1.0"
+  }
+}

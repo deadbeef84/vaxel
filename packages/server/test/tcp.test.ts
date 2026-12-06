@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import net from 'node:net'
 import { after, before, test } from 'node:test'
-import { bearerAuth, createServer, memoryRecordHandler, TcpClient, TcpRequestError, type Update } from '../src/index.ts'
-import { AUTH, encodeFrame, ERROR, FrameDecoder, GET, PUT, REPLY } from '../src/binary-protocol.ts'
+import { RequestError, TcpClient } from '@records/client'
+import { bearerAuth, createServer, memoryRecordHandler, type Update } from '../src/index.ts'
+import { AUTH, encodeFrame, ERROR, FrameDecoder, GET, PUT, REPLY } from '@records/protocol'
 import { Client, start, tick } from './helpers.ts'
 
 const server = createServer({ bodyLimit: 1024 }).route('/users/:id', memoryRecordHandler())
@@ -55,7 +56,7 @@ test('CRUD over TCP', async () => {
     const unchanged = await client.get('/users/t1', put.rev!)
     assert.equal(unchanged.unchanged, true)
 
-    await assert.rejects(client.put('/users/t1', {}, 'stale'), (err: TcpRequestError) => err.code === 'conflict')
+    await assert.rejects(client.put('/users/t1', {}, 'stale'), (err: RequestError) => err.code === 'conflict')
 
     const patched = await client.patch('/users/t1', { tags: null, n: 1 }, put.rev!)
     assert.deepEqual(patched.value, { name: 'Ada', n: 1 })
@@ -63,7 +64,7 @@ test('CRUD over TCP', async () => {
     await client.delete('/users/t1', patched.rev!)
     assert.equal((await client.get('/users/t1')).value, null)
 
-    await assert.rejects(client.get('/nope'), (err: TcpRequestError) => err.code === 'not_found')
+    await assert.rejects(client.get('/nope'), (err: RequestError) => err.code === 'not_found')
   } finally {
     client.close()
   }
@@ -193,12 +194,12 @@ test('TCP auth', async () => {
     await once(anon.socket, 'close')
     assert.deepEqual(anon.frames[0]?.slice(0, 3), [ERROR, 1, 'unauthorized'])
 
-    await assert.rejects(TcpClient.connect({ port, token: 'bad' }), (err: TcpRequestError) => err.code === 'unauthorized')
+    await assert.rejects(TcpClient.connect({ port, token: 'bad' }), (err: RequestError) => err.code === 'unauthorized')
 
     const client = await TcpClient.connect({ port, token: 'good' })
     try {
       assert.equal((await client.put('/users/ada', 1)).value, 1)
-      await assert.rejects(client.put('/users/bob', 1), (err: TcpRequestError) => err.code === 'forbidden')
+      await assert.rejects(client.put('/users/bob', 1), (err: RequestError) => err.code === 'forbidden')
     } finally {
       client.close()
     }

@@ -1,4 +1,4 @@
-import { UnauthorizedError } from '../errors.ts'
+import { UnauthorizedError } from '@records/protocol'
 import type { AuthenticationHandler, AuthRequest, Context } from '../types.ts'
 
 export interface BearerAuthOptions<A> {

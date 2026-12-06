@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
-import { bearerAuth, createServer, memoryRecordHandler, sqliteRecordHandler } from '../src/index.ts'
+import { bearerAuth, createServer, memoryRecordHandler, sqliteRecordHandler } from '@records/server'
 
 const { values } = parseArgs({
   options: {

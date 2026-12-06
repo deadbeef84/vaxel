@@ -15,7 +15,7 @@ import {
   sqliteRecordHandler,
   type Context,
   type Subscriber,
-} from '../src/index.ts'
+} from '@records/server'
 
 const { values } = parseArgs({ options: { filter: { type: 'string' } } })
 
