@@ -43,7 +43,7 @@ export class RequestContext<A = unknown> implements Context<A> {
  * Copy of `ctx` with some fields replaced. Use this instead of `{ ...ctx }`:
  * spread syntax doesn't copy the `path` getter.
  */
-export function deriveContext<A>(ctx: Context<A>, overrides: Partial<Pick<Context<A>, 'op' | 'rev' | 'signal'>>): Context<A> {
+export function deriveContext<A>(ctx: Context<A>, overrides: Partial<Pick<Context<A>, 'op' | 'rev' | 'auth' | 'signal'>>): Context<A> {
   return {
     op: ctx.op,
     path: ctx.path,

@@ -73,6 +73,16 @@ Built-in handlers:
 - `memoryRecordHandler({ key?, store? })`: in-process `Map`. Pass the same `MemoryStore` to several handlers or servers and they see each other's writes through `watch`.
 - `sqliteRecordHandler({ db, table?, key? })`: a `node:sqlite` table holding JSON text, with UUID revs and conditional updates. No `watch`. Use it as the reference when writing other adapters.
 
+### Overlapping routes
+
+When several patterns match a path, the most specific one serves it (find-my-way's order per segment: static, parameter with a static ending, regex, plain parameter, wildcard). This holds across `server.route` and [client handlers](#client-handlers) alike.
+
+Adding a route can make it the best match for records that already have subscribers. Those subscriptions move to the new handler. Likewise, when a client-handled route goes away (its last client unregisters or disconnects), its subscriptions move to the next matching route, and only end if there is none. On a move:
+
+- each subscriber is authorized again against the new route, with `op: 'sub'`; those denied get an `end` with `forbidden`;
+- the old handler's watch stops and the new one's starts;
+- the others stay subscribed and receive the record's value from the new handler as an update, even if the rev is unchanged, since revs from different handlers aren't comparable.
+
 ### Writing adapters for other stores
 
 | Store | rev | conditional write | `watch` |
@@ -196,7 +206,7 @@ await provider.register('/weather/:city', {
 - **When a client goes away** (disconnect or `unregister`):
   - its in-flight calls fail with `unavailable`, and in-flight gets are retried once on another client;
   - subscriptions it was watching end with an `end` message (`client.on('end', …)`), and subscribers can subscribe again;
-  - when the last client leaves, the route is removed and its paths are `not_found`.
+  - when the last client leaves, the route is removed. Its subscriptions [move to the next matching route](#overlapping-routes), or end if none matches, and its paths fall through to that route or are `not_found`.
 - **Timeouts:** a call that gets no answer within `callTimeout` (a `createServer` option, default 10 s) fails with `timeout`.
 - **Conflicts and auth:** a pattern served by the server itself (`server.route`) can't be registered (`conflict`), and vice versa. `authorize` sees registrations as `op: 'register'`, with the pattern as `ctx.path`.
 

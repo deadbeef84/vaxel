@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { RequestContext } from '../src/context.ts'
 import { Hub, type Subscriber } from '../src/hub.ts'
-import type { Update } from '../src/types.ts'
+import type { Entry, Update } from '../src/types.ts'
+import { tick } from './helpers.ts'
 
 const signal = new AbortController().signal
 const ctx = (path: string) => new RequestContext('sub', path, {}, {}, undefined, undefined, signal)
@@ -35,5 +36,39 @@ test('a rev already delivered to a subscriber is not sent again', async () => {
   assert.deepEqual(
     updates.map((u) => u.rev),
     ['1'],
+  )
+})
+
+test('a topic moved while loading resolves subscribers with the new handler value', async () => {
+  const hub = new Hub()
+  let release!: () => void
+  const slow = { get: () => new Promise<Entry>((resolve) => (release = () => resolve({ value: 'old', rev: '1' }))) }
+  const fast = { get: async () => ({ value: 'new', rev: 'a' }) }
+  const updates: Update[] = []
+  const pending = hub.subscribe(ctx('/r'), slow, { send: (u) => updates.push(u), end: () => {} })
+
+  await hub.move('/r', ctx('/r'), fast, async () => {})
+  release()
+  assert.deepEqual(await pending, { value: 'new', rev: 'a' })
+  assert.deepEqual(updates, [])
+})
+
+test('after a move, changes from the old handler are ignored', async () => {
+  const hub = new Hub()
+  const old = { get: async () => ({ value: 'old', rev: '1' }) }
+  const next = { get: async () => ({ value: 'new', rev: '1' }) }
+  const updates: Update[] = []
+  await hub.subscribe(ctx('/r'), old, { send: (u) => updates.push(u), end: () => {} })
+
+  await hub.move('/r', ctx('/r'), next, async () => {})
+  await tick()
+  // Same rev string as before the move, but from another handler: still delivered.
+  assert.deepEqual(updates, [{ type: 'update', path: '/r', value: 'new', rev: '1' }])
+
+  hub.publish('/r', { value: 'stale', rev: '2' }, old)
+  hub.publish('/r', { value: 'fresh', rev: '2' }, next)
+  assert.deepEqual(
+    updates.map((u) => u.value),
+    ['new', 'fresh'],
   )
 })

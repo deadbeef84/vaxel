@@ -86,6 +86,7 @@ export class RecordServer {
     const store: RouteStore = { handler }
     this.router.on('GET', pattern, noop, store)
     this.#local.add(pattern)
+    this.#moveSubscriptions()
     return this
   }
 
@@ -106,25 +107,58 @@ export class RecordServer {
         throw new BadRequestError(`Cannot register ${pattern}: ${(err as Error).message}`)
       }
       this.#remote.set(pattern, route)
+      route.add(session)
+      this.#moveSubscriptions()
+      return
     }
     route.add(session)
   }
 
-  /** Remove a client handler. The route goes away with its last client. */
+  /**
+   * Remove a client handler. The route goes away with its last client; its
+   * subscriptions move to the next matching route, or end if there is none.
+   */
   unregisterRemote(pattern: string, session: Session): void {
     const route = this.#remote.get(pattern)
     if (!route) return
-    route.remove(session)
-    if (route.size === 0) {
+    if (route.size === 1 && route.has(session)) {
       this.router.off('GET', pattern)
       this.#remote.delete(pattern)
+      // Moving unwatches first, so only subscriptions with nowhere to go end below.
+      this.#moveSubscriptions(route)
     }
+    route.remove(session)
   }
 
   /** A client disconnected: remove it from every pattern it handled. */
   dropProvider(session: Session): void {
     for (const [pattern, route] of this.#remote) {
       if (route.has(session)) this.unregisterRemote(pattern, session)
+    }
+  }
+
+  /**
+   * Routes changed: subscriptions whose path now resolves to another handler
+   * move to it. When a route was added, that is the paths it matches more
+   * specifically; when one was removed (`from`), its paths that match another.
+   */
+  #moveSubscriptions(from?: RecordHandler): void {
+    for (const topic of this.hub.topics()) {
+      if (from && topic.handler !== from) continue
+      const found = this.router.find('GET', topic.path)
+      const store = found?.store as RouteStore | null | undefined
+      if (!found || !store || store.handler === topic.handler) continue
+      const ctx = new RequestContext(
+        'sub',
+        topic.path,
+        { ...found.params },
+        // The path has no query string: keep the one the topic was opened with.
+        topic.ctx.query,
+        undefined,
+        topic.ctx.auth,
+        topic.ctx.signal,
+      )
+      void this.hub.move(topic.path, ctx, store.handler, (ctx) => this.authorize(ctx))
     }
   }
 
@@ -176,20 +210,20 @@ export class RecordServer {
       case 'put': {
         if (!handler.put) throw new MethodNotAllowedError()
         const entry = await handler.put(ctx, opts.value)
-        this.hub.publish(ctx.path, entry)
+        this.hub.publish(ctx.path, entry, handler)
         return { op, entry }
       }
       case 'patch': {
         const entry = handler.patch
           ? await handler.patch(ctx, opts.value)
           : await this.#patchFallback(handler, ctx, opts.value)
-        this.hub.publish(ctx.path, entry)
+        this.hub.publish(ctx.path, entry, handler)
         return { op, entry }
       }
       case 'delete': {
         if (!handler.delete) throw new MethodNotAllowedError()
         await handler.delete(ctx)
-        this.hub.publish(ctx.path, null)
+        this.hub.publish(ctx.path, null, handler)
         return { op }
       }
     }
