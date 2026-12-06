@@ -91,7 +91,7 @@ The `ETag` is the rev, URI-encoded and quoted. Errors return `{ "error": { "code
 
 ## WebSocket
 
-Connect to `/ws` (configurable with `wsPath`). Every message is JSON. Requests carry a client-chosen `id`, which is echoed in the reply.
+Connect to `/ws` (configurable with `wsPath`). By default every message is JSON, as below. Clients that request the `msgpack` subprotocol (`new WebSocket(url, 'msgpack')`) use the [binary encoding](#binary-protocol) instead, with one MessagePack array per binary message. Requests carry a client-chosen `id`, which is echoed in the reply.
 
 ```jsonc
 // requests
@@ -118,17 +118,17 @@ Connect to `/ws` (configurable with `wsPath`). Every message is JSON. Requests c
 - The server writes all frames for a connection produced in the same tick in one socket write, and encodes each update once, however many subscribers receive it.
 - After a reconnect, subscribe again with the last rev you saw. You only receive the value if it changed.
 
-## Binary TCP protocol
+## Binary protocol
 
-`server.listenTcp(port)` opens a raw TCP listener on its own port. It serves the same operations as the WebSocket transport with binary framing:
+The same operations are available in a binary encoding: each message is a MessagePack array whose first element is a type code. Absent optional fields are nil. It is carried two ways:
 
-```
-frame = uint32 big-endian length, then that many bytes of MessagePack
-```
+- **TCP**: `server.listenTcp(port)` opens a raw TCP listener on its own port. Messages are length-prefixed:
+  ```
+  frame = uint32 big-endian length, then that many bytes of MessagePack
+  ```
+- **WebSocket**: with the `msgpack` subprotocol, one array per binary WebSocket message, no length prefix. `AUTH` isn't used there, because the connection is authenticated during the upgrade. A text message on such a connection gets an `ERROR`.
 
-Each frame is a MessagePack array whose first element is a type code. Absent optional fields are nil.
-
-| Direction | Frame |
+| Direction | Message |
 |---|---|
 | client → server | `[0 AUTH, id, token]` |
 | | `[1 GET, id, path, rev?]` |
@@ -142,11 +142,11 @@ Each frame is a MessagePack array whose first element is a type code. Absent opt
 | | `[18 UPDATE, path, value, rev]`: value and rev nil = deleted |
 
 - Record values are MessagePack values, so binary data (`Buffer`/`Uint8Array`) survives the round trip. Handlers that store JSON, like the sqlite handler, still need JSON-compatible values.
-- When the server has an `AuthenticationHandler`, the first frame must be `AUTH`. Frames sent right behind it are held until it succeeds. A failed `AUTH`, or any other frame first, gets an `ERROR` and the connection is closed. Without an auth handler, `AUTH` is optional.
-- An oversized frame (over `bodyLimit`) or undecodable MessagePack is answered with an `ERROR`, and the connection is closed because the stream can't be resynchronized. Request-level errors leave the connection open.
-- Both ends batch all frames written in the same tick into one socket write. Each update is encoded once and the same bytes go to every subscriber.
+- On TCP, when the server has an `AuthenticationHandler`, the first frame must be `AUTH`. Frames sent right behind it are held until it succeeds. A failed `AUTH`, or any other frame first, gets an `ERROR` and the connection is closed. Without an auth handler, `AUTH` is optional.
+- On TCP, an oversized frame (over `bodyLimit`) or undecodable MessagePack is answered with an `ERROR`, and the connection is closed because the stream can't be resynchronized. Request-level errors leave the connection open.
+- Both ends of a TCP connection batch all frames written in the same tick into one socket write. Each update is encoded once and the same bytes go to every subscriber.
 
-`TcpClient` speaks the protocol:
+`TcpClient` speaks the TCP variant:
 
 ```ts
 import { TcpClient } from './src/index.ts'
@@ -164,14 +164,14 @@ await client.put('/users/1', { name: 'X' }, 'stale').catch((err) => err.code) //
 npm run bench          # all three below
 npm run bench:micro    # in-process hot paths (mitata)
 npm run bench:http     # HTTP load (autocannon)
-npm run bench:realtime # WebSocket vs TCP: requests and subscription fan-out
+npm run bench:realtime # WebSocket (JSON, msgpack) vs TCP: requests and subscription fan-out
 ```
 
 | Suite | What it measures |
 |---|---|
 | `bench/micro.ts` | Path normalization and route lookup, merge patch, `Hub.publish` fan-out to 1/100/10k subscribers, memory and sqlite handler get/put, and `server.execute` with and without `authorize`. No network. |
 | `bench/http.ts` | GET (200, 304, with bearer auth), PUT and PATCH against the memory and sqlite handlers. |
-| `bench/realtime.ts` | Runs every scenario over WebSocket and over TCP, then prints a side-by-side comparison. **Requests**: get/put/sub+unsub ops/s with several requests in flight per connection. **Fan-out**: one writer and N subscribers, each on its own connection. It measures write-to-delivery latency at a fixed write rate, and delivery throughput with the writer at full speed. |
+| `bench/realtime.ts` | Runs every scenario over JSON WebSocket (`ws`), binary WebSocket (`ws-msgpack`) and TCP (`tcp`), then prints a side-by-side comparison. **Requests**: get/put/sub+unsub ops/s with several requests in flight per connection. **Fan-out**: one writer and N subscribers, each on its own connection. It measures write-to-delivery latency at a fixed write rate, and delivery throughput with the writer at full speed. |
 
 The load benchmarks start [`bench/server.ts`](bench/server.ts) in a child process, with a memory route at `/mem/:id` and a sqlite route (WAL, file in a temp directory) at `/sql/:id`. That way the load generator and the server don't share an event loop. Latencies are recorded per request with sub-millisecond resolution. autocannon's own histogram only has whole milliseconds and skips 304s.
 
@@ -180,7 +180,7 @@ Options (all optional):
 ```bash
 node bench/micro.ts --filter hub
 node bench/http.ts --duration 10 --connections 100 --pipelining 1 --filter sqlite
-node bench/realtime.ts --transport ws,tcp --duration 10 --connections 50 --depth 10 --subscribers 1,100,1000 --rate 100 --filter fan-out
+node bench/realtime.ts --transport ws,ws-msgpack,tcp --duration 10 --connections 50 --depth 10 --subscribers 1,100,1000 --rate 100 --filter fan-out
 ```
 
 Both benchmark clients batch the requests they send in the same tick (`TcpClient` does this itself; the WebSocket bench client corks its socket), because unbatched writes make the load generator the bottleneck long before the server.

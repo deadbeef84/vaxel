@@ -3,14 +3,14 @@ import { BadRequestError, UnauthorizedError } from './errors.ts'
 import type { RecordServer } from './server.ts'
 import { errorReply, Session, type Message } from './session.ts'
 import { corkPerTick } from './cork.ts'
-import { AUTH, encodeFrame, encodeMessage, FrameDecoder, OP_NAMES, REPLY } from './tcp-protocol.ts'
+import { AUTH, encodeFrame, encodeMessageFrame, FrameDecoder, REPLY, requestFromWire } from './binary-protocol.ts'
 
 export interface TcpTransport {
   server: net.Server
   close(): Promise<void>
 }
 
-/** Create the binary TCP transport (see tcp-protocol.ts). It listens via `RecordServer.listenTcp()`. */
+/** Create the binary TCP transport (see binary-protocol.ts). It listens via `RecordServer.listenTcp()`. */
 export function createTcpTransport(server: RecordServer): TcpTransport {
   const sockets = new Set<net.Socket>()
   const tcp = net.createServer((socket) => {
@@ -41,7 +41,7 @@ function handleSocket(server: RecordServer, socket: net.Socket): void {
     socket.write(frame)
   }
   const write = (frame: unknown[]) => writeFrame(encodeFrame(frame))
-  const send = (message: Message) => writeFrame(encodeMessage(message))
+  const send = (message: Message) => writeFrame(encodeMessageFrame(message))
 
   // Without an auth handler the connection is usable immediately (an AUTH frame is still accepted).
   let session: Session | null = server.auth ? null : new Session(server, undefined, send)
@@ -82,7 +82,7 @@ function handleSocket(server: RecordServer, socket: net.Socket): void {
     } else if (!session) {
       fail(frame[1] ?? null, new UnauthorizedError('Send an AUTH frame first'))
     } else {
-      void session.handle({ id: frame[1], op: OP_NAMES[frame[0] as number], path: frame[2], rev: frame[3], value: frame[4] })
+      void session.handle(requestFromWire(frame))
     }
   }
 

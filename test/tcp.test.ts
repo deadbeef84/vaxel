@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import net from 'node:net'
 import { after, before, test } from 'node:test'
 import { bearerAuth, createServer, memoryRecordHandler, TcpClient, TcpRequestError, type Update } from '../src/index.ts'
-import { AUTH, encodeFrame, ERROR, FrameDecoder, GET, PUT, REPLY } from '../src/tcp-protocol.ts'
+import { AUTH, encodeFrame, ERROR, FrameDecoder, GET, PUT, REPLY } from '../src/binary-protocol.ts'
 import { Client, start, tick } from './helpers.ts'
 
 const server = createServer({ bodyLimit: 1024 }).route('/users/:id', memoryRecordHandler())

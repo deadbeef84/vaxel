@@ -1,8 +1,10 @@
-// Binary TCP protocol: length-prefixed MessagePack frames.
+// Binary protocol: each message is a MessagePack array. It is carried by
 //
-//   frame = uint32 big-endian length, then `length` bytes of MessagePack
+// - TCP: length-prefixed frames,
+//     frame = uint32 big-endian length, then `length` bytes of MessagePack
+// - WebSocket with the `msgpack` subprotocol: one array per binary message.
 //
-// Each frame is a MessagePack array whose first element is a type code:
+// The first element of each array is a type code:
 //
 //   client → server
 //     [AUTH,   id, token]
@@ -19,6 +21,7 @@
 //     [UPDATE, path, value, rev]               value/rev null = deleted
 //
 // Absent optional fields are nil. Record values are plain MessagePack values.
+// AUTH is TCP only: WebSocket connections authenticate during the upgrade.
 
 import { Packr } from 'msgpackr'
 import { BadRequestError, PayloadTooLargeError } from './errors.ts'
@@ -38,33 +41,72 @@ export const UPDATE = 18
 
 export const FLAG_UNCHANGED = 1
 
+/** WebSocket subprotocol that selects this encoding. */
+export const WS_SUBPROTOCOL = 'msgpack'
+
 export const OP_CODES: Record<RequestOp, number> = { get: GET, put: PUT, patch: PATCH, delete: DELETE, sub: SUB, unsub: UNSUB }
 export const OP_NAMES: Array<RequestOp | undefined> = [undefined, 'get', 'put', 'patch', 'delete', 'sub', 'unsub']
 
 // useRecords: false keeps the encoding plain MessagePack, readable by any implementation.
 const packr = new Packr({ useRecords: false })
 
-export function encodeFrame(message: unknown[]): Buffer {
-  const body = packr.pack(message)
-  const frame = Buffer.allocUnsafe(4 + body.length)
-  frame.writeUInt32BE(body.length, 0)
-  body.copy(frame, 4)
-  return frame
+/** Encode a wire array as MessagePack. */
+export function encode(message: unknown[]): Buffer {
+  return packr.pack(message)
 }
 
-// Every subscriber of a publish receives the same Update object, so its frame
-// is encoded once and the same bytes are written to each socket.
+/** Decode one MessagePack message. */
+export function decode(body: Buffer): unknown {
+  try {
+    return packr.unpack(body)
+  } catch {
+    throw new BadRequestError('Message is not valid MessagePack')
+  }
+}
+
+/** Encode a wire array as a length-prefixed TCP frame. */
+export function encodeFrame(message: unknown[]): Buffer {
+  return frame(encode(message))
+}
+
+function frame(body: Buffer): Buffer {
+  const out = Buffer.allocUnsafe(4 + body.length)
+  out.writeUInt32BE(body.length, 0)
+  body.copy(out, 4)
+  return out
+}
+
+// Every subscriber of a publish receives the same Update object, so it is
+// encoded once and the same bytes are written to each connection.
+const updateBodies = new WeakMap<Update, Buffer>()
 const updateFrames = new WeakMap<Update, Buffer>()
 
-/** Encode a session message as a complete frame. */
+/** Encode a session message as MessagePack (a WebSocket binary message). */
 export function encodeMessage(message: Message): Buffer {
-  if (!('type' in message)) return encodeFrame(toWire(message))
-  let frame = updateFrames.get(message)
-  if (!frame) {
-    frame = encodeFrame(toWire(message))
-    updateFrames.set(message, frame)
+  if (!('type' in message)) return encode(toWire(message))
+  let body = updateBodies.get(message)
+  if (!body) {
+    body = encode(toWire(message))
+    updateBodies.set(message, body)
   }
-  return frame
+  return body
+}
+
+/** Encode a session message as a length-prefixed TCP frame. */
+export function encodeMessageFrame(message: Message): Buffer {
+  if (!('type' in message)) return encodeFrame(toWire(message))
+  let out = updateFrames.get(message)
+  if (!out) {
+    out = frame(encodeMessage(message))
+    updateFrames.set(message, out)
+  }
+  return out
+}
+
+/** Turn a client → server wire array into the request object `Session.handle` validates. */
+export function requestFromWire(message: unknown): unknown {
+  if (!Array.isArray(message)) throw new BadRequestError('Message must be an array')
+  return { id: message[1], op: OP_NAMES[message[0] as number], path: message[2], rev: message[3], value: message[4] }
 }
 
 /** Reassembles frames from a byte stream. */
@@ -86,13 +128,7 @@ export class FrameDecoder {
       if (buf.length - offset - 4 < length) break
       const body = buf.subarray(offset + 4, offset + 4 + length)
       offset += 4 + length
-      let frame: unknown
-      try {
-        frame = packr.unpack(body)
-      } catch {
-        throw new BadRequestError('Frame is not valid MessagePack')
-      }
-      onFrame(frame)
+      onFrame(decode(body))
     }
     this.#pending = offset < buf.length ? buf.subarray(offset) : null
   }

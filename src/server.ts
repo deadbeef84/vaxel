@@ -168,7 +168,7 @@ export class RecordServer {
     })
   }
 
-  /** Listen for the binary TCP protocol (see tcp-protocol.ts) on its own port. */
+  /** Listen for the binary TCP protocol (see binary-protocol.ts) on its own port. */
   listenTcp(port = 0, host?: string): Promise<AddressInfo> {
     const tcp = this.#tcp.server
     return new Promise((resolve, reject) => {

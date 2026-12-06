@@ -1,6 +1,7 @@
 import { STATUS_CODES } from 'node:http'
 import type { Duplex } from 'node:stream'
-import { WebSocketServer, type RawData, type WebSocket } from 'ws'
+import { WebSocketServer, type WebSocket } from 'ws'
+import { decode, encodeMessage, requestFromWire, WS_SUBPROTOCOL } from './binary-protocol.ts'
 import { BadRequestError, toRecordError, UnauthorizedError } from './errors.ts'
 import { normalizePath } from './path.ts'
 import type { RecordServer } from './server.ts'
@@ -8,12 +9,46 @@ import { corkPerTick } from './cork.ts'
 import { errorReply, Session, type Message } from './session.ts'
 import type { Update } from './types.ts'
 
-function parseMessage(data: RawData): unknown {
-  try {
-    return JSON.parse(data.toString())
-  } catch {
-    throw new BadRequestError('Message is not valid JSON')
-  }
+/** How a connection's messages are encoded, chosen by subprotocol at upgrade. */
+interface Codec {
+  sendOptions: { binary: boolean }
+  encode(message: Message): string | Buffer
+  /** Decode an incoming message into the request object `Session.handle` validates. */
+  decode(data: Buffer, isBinary: boolean): unknown
+}
+
+// Every subscriber of a publish receives the same Update object, so its JSON
+// is encoded once and the same bytes are sent on each connection.
+const updatePayloads = new WeakMap<Update, Buffer>()
+
+const jsonCodec: Codec = {
+  sendOptions: { binary: false },
+  encode(message) {
+    if (!('type' in message)) return JSON.stringify(message)
+    let payload = updatePayloads.get(message)
+    if (!payload) {
+      payload = Buffer.from(JSON.stringify(message))
+      updatePayloads.set(message, payload)
+    }
+    return payload
+  },
+  decode(data) {
+    try {
+      return JSON.parse(data.toString())
+    } catch {
+      throw new BadRequestError('Message is not valid JSON')
+    }
+  },
+}
+
+/** The binary protocol's arrays, one per binary message (see binary-protocol.ts). */
+const msgpackCodec: Codec = {
+  sendOptions: { binary: true },
+  encode: encodeMessage,
+  decode(data, isBinary) {
+    if (!isBinary) throw new BadRequestError('Expected binary messages')
+    return requestFromWire(decode(data))
+  },
 }
 
 function rejectUpgrade(socket: Duplex, status: number, headers: Record<string, string> = {}): void {
@@ -24,7 +59,12 @@ function rejectUpgrade(socket: Duplex, status: number, headers: Record<string, s
 
 /** Attach the WebSocket transport to `server.http`. Returns a function that closes it. */
 export function attachWebSocket(server: RecordServer): () => Promise<void> {
-  const wss = new WebSocketServer({ noServer: true, maxPayload: server.options.bodyLimit })
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: server.options.bodyLimit,
+    // Clients opt into the binary encoding with the `msgpack` subprotocol; otherwise JSON.
+    handleProtocols: (protocols) => (protocols.has(WS_SUBPROTOCOL) ? WS_SUBPROTOCOL : false),
+  })
 
   server.http.on('upgrade', async (req, socket, head) => {
     socket.on('error', () => {})
@@ -61,42 +101,28 @@ export function attachWebSocket(server: RecordServer): () => Promise<void> {
     })
 }
 
-// Every subscriber of a publish receives the same Update object, so its JSON
-// is encoded once and the same bytes are sent on each connection.
-const updatePayloads = new WeakMap<Update, Buffer>()
-
-function encode(message: Message): string | Buffer {
-  if (!('type' in message)) return JSON.stringify(message)
-  let payload = updatePayloads.get(message)
-  if (!payload) {
-    payload = Buffer.from(JSON.stringify(message))
-    updatePayloads.set(message, payload)
-  }
-  return payload
-}
-
-const TEXT = { binary: false }
-
 function handleConnection(server: RecordServer, ws: WebSocket, socket: Duplex, auth: unknown): void {
+  const codec = ws.protocol === WS_SUBPROTOCOL ? msgpackCodec : jsonCodec
+
   // Cork the upgraded socket per tick so all frames sent in the same tick
   // leave in one write, as the TCP transport does.
   const batch = corkPerTick(socket)
   const send = (message: Message) => {
     if (ws.readyState !== ws.OPEN) return
     batch()
-    ws.send(encode(message), TEXT)
+    ws.send(codec.encode(message), codec.sendOptions)
   }
   const session = new Session(server, auth, send)
 
-  ws.on('message', (data) => {
-    let raw: unknown
+  ws.on('message', (data, isBinary) => {
+    let request: unknown
     try {
-      raw = parseMessage(data)
+      request = codec.decode(data as Buffer, isBinary)
     } catch (err) {
       send(errorReply(null, err))
       return
     }
-    void session.handle(raw)
+    void session.handle(request)
   })
 
   ws.on('close', () => session.close())

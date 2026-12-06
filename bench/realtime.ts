@@ -1,6 +1,6 @@
-// Real-time transport benchmarks, run identically over WebSocket (JSON text
-// frames) and the binary TCP protocol (length-prefixed MessagePack), against
-// a server in a child process:
+// Real-time transport benchmarks, run identically over WebSocket with JSON
+// (`ws`), WebSocket with the binary MessagePack encoding (`ws-msgpack`) and the
+// binary TCP protocol (`tcp`), against a server in a child process:
 //
 // - requests: ops/s and latency for get/put/sub+unsub, with several requests
 //   in flight per connection.
@@ -8,7 +8,7 @@
 //   write-to-delivery latency at a fixed write rate, and delivery throughput
 //   when the writer goes as fast as it can.
 //
-//   node bench/realtime.ts [--transport ws,tcp] [--duration 5] [--connections 50] [--depth 10]
+//   node bench/realtime.ts [--transport ws,ws-msgpack,tcp] [--duration 5] [--connections 50] [--depth 10]
 //                          [--subscribers 1,100,1000] [--rate 100] [--filter <regex>]
 
 import { once } from 'node:events'
@@ -17,12 +17,13 @@ import type { Duplex } from 'node:stream'
 import { parseArgs } from 'node:util'
 import { WebSocket } from 'ws'
 import { corkPerTick } from '../src/cork.ts'
+import { decode, encode, fromWire, OP_CODES, WS_SUBPROTOCOL } from '../src/binary-protocol.ts'
 import { TcpClient, type RequestOp } from '../src/index.ts'
 import { format, printTable, startServer, summarize, type ServerProcess } from './lib.ts'
 
 const { values } = parseArgs({
   options: {
-    transport: { type: 'string', default: 'ws,tcp' },
+    transport: { type: 'string', default: 'ws,ws-msgpack,tcp' },
     duration: { type: 'string', default: '5' },
     connections: { type: 'string', default: '50' },
     depth: { type: 'string', default: '10' },
@@ -32,7 +33,7 @@ const { values } = parseArgs({
   },
 })
 
-type Transport = 'ws' | 'tcp'
+type Transport = 'ws' | 'ws-msgpack' | 'tcp'
 const transports = values.transport.split(',') as Transport[]
 const duration = Number(values.duration) * 1000
 const connections = Number(values.connections)
@@ -76,10 +77,15 @@ class WsBenchClient implements BenchClient {
   // expose its socket publicly, hence `_socket`.
   #batch: (() => void) | undefined
 
-  constructor(host: string) {
-    this.ws = new WebSocket(`ws://${host}/ws`, { perMessageDeflate: false })
-    this.ws.on('message', (data) => {
-      const msg = JSON.parse(data.toString())
+  readonly #binary: boolean
+
+  constructor(host: string, binary: boolean) {
+    this.#binary = binary
+    this.ws = binary
+      ? new WebSocket(`ws://${host}/ws`, WS_SUBPROTOCOL, { perMessageDeflate: false })
+      : new WebSocket(`ws://${host}/ws`, { perMessageDeflate: false })
+    this.ws.on('message', (data: Buffer) => {
+      const msg: any = binary ? fromWire(decode(data)) : JSON.parse(data.toString())
       if (msg.type === 'update') {
         this.onUpdate?.(msg)
       } else {
@@ -96,7 +102,11 @@ class WsBenchClient implements BenchClient {
       this.#pending.set(id, resolve)
       this.#batch ??= corkPerTick((this.ws as unknown as { _socket: Duplex })._socket)
       this.#batch()
-      this.ws.send(JSON.stringify({ id, ...msg }))
+      this.ws.send(
+        this.#binary
+          ? encode([OP_CODES[msg.op], id, msg.path, msg.rev ?? null, msg.value ?? null])
+          : JSON.stringify({ id, ...msg }),
+      )
     })
   }
 
@@ -127,7 +137,7 @@ async function connect(server: ServerProcess, transport: Transport): Promise<Ben
   if (transport === 'tcp') {
     return new TcpBenchClient(await TcpClient.connect({ port: server.tcpPort }))
   }
-  const client = new WsBenchClient(server.host)
+  const client = new WsBenchClient(server.host, transport === 'ws-msgpack')
   await once(client.ws, 'open')
   return client
 }
@@ -293,17 +303,22 @@ function print(title: string, rows: Row[]): void {
   )
 }
 
-/** Side-by-side throughput when both transports ran. */
+/** Side-by-side throughput of every transport that ran, relative to JSON WebSocket. */
 function compare(title: string, rows: Row[], unit: string): void {
+  const ran = transports.filter((t) => rows.some((r) => r.transport === t))
+  if (ran.length < 2) return
   const names = [...new Set(rows.map((r) => r.name))]
   const find = (t: Transport, n: string) => rows.find((r) => r.transport === t && r.name === n)
-  const out = names.flatMap((name) => {
-    const ws = find('ws', name)
-    const tcp = find('tcp', name)
-    if (!ws || !tcp) return []
-    return [{ scenario: name, [`ws ${unit}`]: format.int(ws.opsPerSec), [`tcp ${unit}`]: format.int(tcp.opsPerSec), 'tcp / ws': `${(tcp.opsPerSec / ws.opsPerSec).toFixed(2)}×` }]
+  const out = names.map((name) => {
+    const row: Record<string, string> = { scenario: name }
+    for (const t of ran) row[`${t} ${unit}`] = format.int(find(t, name)?.opsPerSec ?? NaN)
+    const base = find('ws', name)?.opsPerSec
+    if (base) {
+      for (const t of ran) if (t !== 'ws') row[`${t} / ws`] = `${((find(t, name)?.opsPerSec ?? NaN) / base).toFixed(2)}×`
+    }
+    return row
   })
-  if (out.length) printTable(title, out)
+  printTable(title, out)
 }
 
 const server = await startServer()
@@ -327,8 +342,8 @@ try {
 
   print(`Requests — ${connections} connections × ${depth} in flight, ${duration / 1000}s each`, requestRows)
   print(`Fan-out — one writer, one connection per subscriber, ${duration / 1000}s each`, fanOutRows)
-  compare('Requests: TCP vs WebSocket', requestRows, 'ops/s')
-  compare('Fan-out: TCP vs WebSocket', fanOutRows, 'deliveries/s')
+  compare('Requests by transport', requestRows, 'ops/s')
+  compare('Fan-out by transport', fanOutRows, 'deliveries/s')
 } finally {
   await server.close()
 }

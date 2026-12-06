@@ -2,7 +2,7 @@ import { EventEmitter, once } from 'node:events'
 import net from 'node:net'
 import { corkPerTick } from './cork.ts'
 import type { ErrorReply, Message, Reply, RequestOp, Update } from './session.ts'
-import { AUTH, encodeFrame, FrameDecoder, fromWire, OP_CODES } from './tcp-protocol.ts'
+import { AUTH, encodeFrame, FrameDecoder, fromWire, OP_CODES } from './binary-protocol.ts'
 import type { Rev } from './types.ts'
 
 export interface TcpClientOptions {
