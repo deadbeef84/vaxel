@@ -53,7 +53,12 @@ export class WebSocketClient extends BaseClient {
       }
       const onError = () => {
         ws.removeEventListener('open', onOpen)
-        reject(new Error(`WebSocket connection to ${options.url} failed`))
+        // The WebSocket API doesn't expose the HTTP status of a failed upgrade, so name the usual causes.
+        const hint =
+          options.token === undefined
+            ? 'the server may require a token (401) or not be listening'
+            : 'the server may have rejected the token (401) or not be listening'
+        reject(new Error(`WebSocket connection to ${options.url} failed: ${hint}`))
       }
       ws.addEventListener('open', onOpen, { once: true })
       ws.addEventListener('error', onError, { once: true })
