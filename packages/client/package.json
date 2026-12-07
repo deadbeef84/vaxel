@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./ws": "./src/ws.ts"
+    "./ws": "./src/ws.ts",
+    "./rxjs": "./src/rxjs.ts"
   },
   "engines": {
     "node": ">=24"
@@ -16,7 +17,16 @@
   "dependencies": {
     "@records/protocol": "0.1.0"
   },
+  "peerDependencies": {
+    "rxjs": "^7.8.0"
+  },
+  "peerDependenciesMeta": {
+    "rxjs": {
+      "optional": true
+    }
+  },
   "devDependencies": {
-    "@records/server": "0.1.0"
+    "@records/server": "0.1.0",
+    "rxjs": "^7.8.2"
   }
 }

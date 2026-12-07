@@ -211,6 +211,24 @@ await provider.register('/weather/:city', {
 - **Timeouts:** a call that gets no answer within `callTimeout` (a `createServer` option, default 10 s) fails with `timeout`.
 - **Conflicts and auth:** a pattern served by the server itself (`server.route`) can't be registered (`conflict`), and vice versa. `authorize` sees registrations as `op: 'register'`, with the pattern as `ctx.path`.
 
+### Observables as records
+
+`createRxJSHandler` from `@records/client/rxjs` turns an observable per path into a read-only client handler. It needs `rxjs` 7 installed alongside the client.
+
+```ts
+import * as rxjs from 'rxjs'
+import { createRxJSHandler } from '@records/client/rxjs'
+
+await client.register('/foo/:bar', createRxJSHandler((ctx) => rxjs.of(ctx.params.bar)))
+```
+
+- **Reads:** a `get` takes the observable's first value. While the path is watched, gets are answered from the running subscription instead.
+- **Subscriptions:** the observable is subscribed when the path gets its first subscriber, and unsubscribed after the last one leaves. Each value it emits is sent to subscribers.
+- **Missing records:** `null` or `undefined`, or completing without a value, means the record doesn't exist.
+- **Revs:** by default a rev is a hash of the value's JSON, so equal values aren't resent and every client serving the pattern agrees. Pass `{ rev: (value) => … }` to choose your own.
+- **Writes:** none are supported; they get `method_not_allowed`.
+- **Errors:** if the observable errors, the error is logged, and the next `get` subscribes again.
+
 On the wire, a registered client receives `{ "type": "call", "id", "op", "pattern", "path", "params", "query", "rev", "value" }` (op is get/put/patch/delete/watch, or unwatch with `id: null` and no answer). It answers with `{ "type": "result", "id", "ok": true, "value", "rev" }` or `{ "type": "result", "id", "ok": false, "error": { "code", "message" } }`, and reports watched changes with `{ "type": "change", "path", "value", "rev" }`.
 
 ## Clients
