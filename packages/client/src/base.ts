@@ -140,11 +140,6 @@ export abstract class BaseClient {
   async unregister(pattern: string): Promise<void> {
     await this.request('unregister', pattern)
     this.#handlers.delete(pattern)
-    for (const [path, watch] of this.#watches) {
-      if (watch.pattern !== pattern) continue
-      this.#watches.delete(path)
-      watch.unwatch()
-    }
   }
 
   abstract close(): void

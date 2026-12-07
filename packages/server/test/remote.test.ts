@@ -193,6 +193,43 @@ test('subscribers get end when the client watching their record leaves', async (
   }
 })
 
+for (const leave of ['unregister', 'disconnect'] as const) {
+  test(`on ${leave}, watches move to another client of the pattern`, async () => {
+    const pattern = `/handover-${leave}/:id`
+    const providers = await Promise.all([TcpClient.connect({ port: tcpPort }), WebSocketClient.connect({ url: wsUrl })])
+    const handlers = [mapHandler('a'), mapHandler('b')]
+    for (const [i, provider] of providers.entries()) await provider.register(pattern, handlers[i]!.handler)
+    const consumer = await WebSocketClient.connect({ url: wsUrl, encoding: 'msgpack' })
+    const path = pattern.replace(':id', '1')
+    const updates: Update[] = []
+    const ends: End[] = []
+    consumer.on('update', (u) => updates.push(u))
+    consumer.on('end', (e) => ends.push(e))
+    try {
+      await consumer.sub(path)
+      const watching = handlers.findIndex((h) => h.watchers.has(path))
+      const other = 1 - watching
+      handlers[other]!.data.set(path, { value: 'from other', rev: 'o1' })
+
+      if (leave === 'unregister') await providers[watching]!.unregister(pattern)
+      else providers[watching]!.close()
+      await until(() => handlers[other]!.watchers.has(path))
+      if (leave === 'unregister') await until(() => handlers[watching]!.log.includes(`unwatch ${path}`))
+
+      // The other client reports the current value, then its changes.
+      await until(() => updates.length === 1)
+      assert.equal(updates[0]!.value, 'from other')
+      handlers[other]!.watchers.get(path)!({ value: 'changed', rev: 'o2' })
+      await until(() => updates.length === 2)
+      assert.equal(updates[1]!.value, 'changed')
+      assert.deepEqual(ends, [])
+    } finally {
+      consumer.close()
+      for (const provider of providers) provider.close()
+    }
+  })
+}
+
 test('unregister removes the client and ends its subscriptions', async () => {
   const provider = await WebSocketClient.connect({ url: wsUrl, encoding: 'msgpack' })
   const { handler, log } = mapHandler('p')

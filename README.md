@@ -205,8 +205,9 @@ await provider.register('/weather/:city', {
 - **Several clients per pattern:** any number of clients may register the same pattern. Requests and watches are spread across them round-robin.
 - **When a client goes away** (disconnect or `unregister`):
   - its in-flight calls fail with `unavailable`, and in-flight gets are retried once on another client;
-  - subscriptions it was watching end with an `end` message (`client.on('end', …)`), and subscribers can subscribe again;
-  - when the last client leaves, the route is removed. Its subscriptions [move to the next matching route](#overlapping-routes), or end if none matches, and its paths fall through to that route or are `not_found`.
+  - on `unregister`, it gets an `unwatch` call for each path it was watching;
+  - subscriptions it was watching stay open: another client of the pattern takes over the watch and reports the current value;
+  - when the last client leaves, the route is removed. Its subscriptions [move to the next matching route](#overlapping-routes), and its paths fall through to that route. With no other match, subscriptions end with an `end` message (`client.on('end', …)`) carrying `unavailable`, after which subscribers can subscribe again, and the paths are `not_found`.
 - **Timeouts:** a call that gets no answer within `callTimeout` (a `createServer` option, default 10 s) fails with `timeout`.
 - **Conflicts and auth:** a pattern served by the server itself (`server.route`) can't be registered (`conflict`), and vice versa. `authorize` sees registrations as `op: 'register'`, with the pattern as `ctx.path`.
 
