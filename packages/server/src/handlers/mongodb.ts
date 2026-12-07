@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { ChangeStream, ChangeStreamDocument, Collection, Document, ResumeToken } from 'mongodb'
-import { BadRequestError, ConflictError } from '@records/protocol'
+import type { ChangeStream, ChangeStreamDocument, ClientBulkWriteModel, ClientBulkWriteResult, Collection, Document, ResumeToken } from 'mongodb'
+import { BadRequestError, ConflictError, RecordError } from '@records/protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
+import { batched } from './batched.ts'
 
 export interface MongodbRecordHandlerOptions {
   /** Collection holding the records, one document each, with the record id as a string `_id`. */
@@ -10,7 +11,14 @@ export interface MongodbRecordHandlerOptions {
   id?: (ctx: Context) => string
   /** Field the handler keeps the rev in. Default `_rev`. */
   revField?: string
+  /** Most documents per batched `find` or `bulkWrite`. Default 100. */
+  maxBatchSize?: number
 }
+
+/** A write, as one operation of a batch. */
+type WriteOp =
+  | { kind: 'replace'; filter: Document; replacement: Document; upsert: boolean }
+  | { kind: 'delete'; filter: Document }
 
 type Emit = (entry: Entry<any> | null) => void
 
@@ -24,6 +32,11 @@ type Emit = (entry: Entry<any> | null) => void
  * rev, so a stale or missing record is a conflict, and a write without a rev
  * is an upsert.
  *
+ * Reads made in the same event loop turn are batched into one `find` with
+ * `$in`, and writes into one client `bulkWrite` (MongoDB 8.0+; on older
+ * servers writes go one by one). Each record still succeeds or fails on its
+ * own; a batch is not a transaction.
+ *
  * `watch` follows a change stream on the collection, so subscribers also see
  * writes made by other MongoDB clients. Change streams need a replica set or
  * sharded cluster. One stream is shared by all watched records of the
@@ -35,6 +48,65 @@ export function mongodbRecordHandler<T extends Record<string, unknown> = Record<
   const { collection } = options
   const revField = options.revField ?? '_rev'
   const docId = options.id ?? ((ctx: Context) => ctx.path)
+  const maxBatchSize = options.maxBatchSize ?? 100
+  const client = collection.db.client
+  const namespace = collection.namespace
+
+  /** A document, or null if it doesn't exist. */
+  const loadDoc = batched<string, Document | null>(maxBatchSize, async (ids) => {
+    const found = await collection.find({ _id: { $in: [...new Set(ids)] } }).toArray()
+    const byId = new Map(found.map((doc) => [doc._id as string, doc]))
+    return ids.map((id) => byId.get(id) ?? null)
+  })
+
+  /** Whether the server has the client bulkWrite command (8.0+); unknown until the first batch. */
+  let bulkWriteSupported = true
+
+  /** Run writes; resolves with how many documents each matched (an upsert counts as one). */
+  const write = batched<WriteOp, number>(maxBatchSize, async (ops) => {
+    if (ops.length === 1 || !bulkWriteSupported) return Promise.all(ops.map((op) => writeOne(op).catch(asError)))
+
+    const models = ops.map(
+      (op): ClientBulkWriteModel =>
+        op.kind === 'replace'
+          ? { namespace, name: 'replaceOne', filter: op.filter, replacement: op.replacement, upsert: op.upsert }
+          : { namespace, name: 'deleteOne', filter: op.filter },
+    )
+    let result: ClientBulkWriteResult | undefined
+    let errors: Map<number, { code: number; message: string }> | undefined
+    try {
+      result = await client.bulkWrite(models, { ordered: false, verboseResults: true })
+    } catch (err) {
+      if ((err as { code?: unknown }).code === COMMAND_NOT_FOUND) {
+        bulkWriteSupported = false
+        return Promise.all(ops.map((op) => writeOne(op).catch(asError)))
+      }
+      // Some operations failed: the others' results are in the partial result.
+      const bulkError = err as { writeErrors?: Map<number, { code: number; message: string }>; partialResult?: ClientBulkWriteResult }
+      if (!(bulkError.writeErrors instanceof Map)) throw err
+      errors = bulkError.writeErrors
+      result = bulkError.partialResult
+    }
+    return ops.map((op, i) => {
+      const error = errors?.get(i)
+      if (error) return writeError(error)
+      if (op.kind === 'delete') return result?.deleteResults?.get(i)?.deletedCount ?? 0
+      const update = result?.updateResults?.get(i)
+      return (update?.matchedCount ?? 0) + (update?.upsertedId !== undefined ? 1 : 0)
+    })
+  })
+
+  async function writeOne(op: WriteOp): Promise<number> {
+    try {
+      if (op.kind === 'delete') return (await collection.deleteOne(op.filter)).deletedCount
+      const result = await collection.replaceOne(op.filter, op.replacement, { upsert: op.upsert })
+      return result.matchedCount + result.upsertedCount
+    } catch (err) {
+      const { code, message } = err as { code?: unknown; message: string }
+      if (typeof code === 'number') throw writeError({ code, message })
+      throw err
+    }
+  }
 
   const toEntry = (doc: Document | null | undefined): Entry<T> | null => {
     if (!doc) return null
@@ -50,7 +122,7 @@ export function mongodbRecordHandler<T extends Record<string, unknown> = Record<
   async function revFilter(id: string, rev: string): Promise<Document | null> {
     if (!rev.startsWith(CONTENT_REV)) return { _id: id, [revField]: rev }
     // A content rev: the document has no rev field. Check its content, then require it still has none.
-    const current = toEntry(await collection.findOne({ _id: id }))
+    const current = toEntry(await loadDoc(id))
     if (current?.rev !== rev) return null
     return { _id: id, [revField]: { $exists: false } }
   }
@@ -125,7 +197,7 @@ export function mongodbRecordHandler<T extends Record<string, unknown> = Record<
 
   return {
     async get(ctx) {
-      return toEntry(await collection.findOne({ _id: docId(ctx) }))
+      return toEntry(await loadDoc(docId(ctx)))
     },
 
     async put(ctx, value) {
@@ -142,10 +214,10 @@ export function mongodbRecordHandler<T extends Record<string, unknown> = Record<
       const doc = { ...value, [revField]: rev }
 
       if (ctx.rev === undefined) {
-        await collection.replaceOne({ _id: id }, doc, { upsert: true })
+        await write({ kind: 'replace', filter: { _id: id }, replacement: doc, upsert: true })
       } else {
         const filter = await revFilter(id, ctx.rev)
-        if (!filter || (await collection.replaceOne(filter, doc)).matchedCount === 0) throw new ConflictError()
+        if (!filter || (await write({ kind: 'replace', filter, replacement: doc, upsert: false })) === 0) throw new ConflictError()
       }
       return { value: JSON.parse(JSON.stringify(value)) as T, rev }
     },
@@ -153,11 +225,11 @@ export function mongodbRecordHandler<T extends Record<string, unknown> = Record<
     async delete(ctx) {
       const id = docId(ctx)
       if (ctx.rev === undefined) {
-        await collection.deleteOne({ _id: id })
+        await write({ kind: 'delete', filter: { _id: id } })
         return
       }
       const filter = await revFilter(id, ctx.rev)
-      if (!filter || (await collection.deleteOne(filter)).deletedCount === 0) throw new ConflictError()
+      if (!filter || (await write({ kind: 'delete', filter })) === 0) throw new ConflictError()
     },
 
     async watch(ctx, emit) {
@@ -188,6 +260,19 @@ export function mongodbRecordHandler<T extends Record<string, unknown> = Record<
     },
   }
 }
+
+/** The server's error code for an unknown command: the client bulkWrite needs MongoDB 8.0. */
+const COMMAND_NOT_FOUND = 59
+
+const asError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)))
+
+/** The error for one failed write. A document a collection validator rejects is the caller's error. */
+function writeError(error: { code: number; message: string }): RecordError {
+  if (error.code === DOCUMENT_VALIDATION_FAILURE) return new BadRequestError(`MongoDB: ${error.message}`)
+  return new RecordError('internal', 500, `MongoDB write failed: ${error.message}`)
+}
+
+const DOCUMENT_VALIDATION_FAILURE = 121
 
 /** Prefix of revs derived from content, for documents without a rev field. */
 const CONTENT_REV = 'h-'

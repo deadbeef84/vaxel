@@ -2,13 +2,25 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after, before, describe, test } from 'node:test'
 import { MongoClient, type Collection, type Db } from 'mongodb'
-import { createServer } from '../src/index.ts'
+import { createServer, type Context, type RecordError, type RecordHandler } from '../src/index.ts'
 import { mongodbRecordHandler } from '../src/handlers/mongodb.ts'
 import { Client, start, tick } from './helpers.ts'
 
 // Needs a MongoDB replica set (change streams require one), e.g.
 // `MONGODB_URL=mongodb://127.0.0.1:27017/?directConnection=true`.
 const mongoUrl = process.env.MONGODB_URL
+
+const context = (path: string, rev?: string): Context => ({
+  op: 'get',
+  path,
+  params: {},
+  query: {},
+  rev,
+  auth: undefined,
+  signal: new AbortController().signal,
+})
+
+const outcome = (r: PromiseSettledResult<unknown>) => (r.status === 'fulfilled' ? 'ok' : (r.reason as RecordError).code)
 
 describe('mongodbRecordHandler', { skip: mongoUrl ? false : 'MONGODB_URL is not set' }, () => {
   let mongo: MongoClient
@@ -18,7 +30,7 @@ describe('mongodbRecordHandler', { skip: mongoUrl ? false : 'MONGODB_URL is not 
   let host: string
 
   before(async () => {
-    mongo = await MongoClient.connect(mongoUrl!)
+    mongo = await MongoClient.connect(mongoUrl!, { monitorCommands: true })
     db = mongo.db(`records_test_${randomUUID().replaceAll('-', '')}`)
     docs = db.collection('docs')
     server.route('/docs/:id', mongodbRecordHandler({ collection: docs }))
@@ -143,5 +155,67 @@ describe('mongodbRecordHandler', { skip: mongoUrl ? false : 'MONGODB_URL is not 
     } finally {
       client.close()
     }
+  })
+
+  describe('batching', () => {
+    let batch: Collection<any>
+    let handler: RecordHandler<Record<string, unknown>>
+    let commands: string[] = []
+    const record = (event: { commandName: string; databaseName: string }) => {
+      if (event.databaseName === db.databaseName || event.commandName === 'bulkWrite') commands.push(event.commandName)
+    }
+
+    before(async () => {
+      // Writes with `ok: false` fail document validation, to make one write in a batch fail.
+      batch = await db.createCollection('batch', { validator: { ok: { $ne: false } } })
+      handler = mongodbRecordHandler({ collection: batch, maxBatchSize: 100, id: (ctx) => ctx.path.slice(1) })
+      mongo.on('commandStarted', record)
+    })
+    after(() => {
+      mongo.off('commandStarted', record)
+    })
+
+    test('reads in the same turn share one find, at most maxBatchSize documents each', async () => {
+      await Promise.all(['a', 'b'].map((id) => handler.put!(context(`/${id}`), { id })))
+      commands = []
+
+      const entries = await Promise.all(['a', 'missing', 'b', 'a'].map((id) => handler.get(context(`/${id}`))))
+      assert.deepEqual(
+        entries.map((e) => e?.value ?? null),
+        [{ id: 'a' }, null, { id: 'b' }, { id: 'a' }],
+      )
+      assert.deepEqual(commands, ['find'])
+
+      commands = []
+      await Promise.all(Array.from({ length: 250 }, (_, i) => handler.get(context(`/many-${i}`))))
+      assert.deepEqual(commands, ['find', 'find', 'find'])
+    })
+
+    test('writes in the same turn share one bulkWrite, and fail independently', async () => {
+      const a = await handler.put!(context('/w-a'), { n: 0 })
+      commands = []
+
+      const results = await Promise.allSettled([
+        handler.put!(context('/w-a', a.rev), { n: 1 }),
+        handler.put!(context('/w-a', a.rev), { n: 2 }),
+        handler.put!(context('/w-b'), { n: 1 }),
+        handler.put!(context('/w-missing', 'some-rev'), { n: 1 }),
+        handler.put!(context('/w-invalid'), { ok: false }),
+        handler.delete!(context('/w-none')),
+      ])
+      // Two writes from the same rev: only one wins. A rev for a missing document conflicts,
+      // and a document MongoDB rejects fails alone.
+      assert.deepEqual(results.map(outcome).sort(), ['bad_request', 'conflict', 'conflict', 'ok', 'ok', 'ok'])
+      assert.equal(outcome(results[2]!), 'ok')
+      assert.equal(outcome(results[3]!), 'conflict')
+      assert.equal(outcome(results[4]!), 'bad_request')
+      assert.deepEqual(commands, ['bulkWrite'])
+    })
+
+    test('writes without a rev to the same new document all go through', async () => {
+      const results = await Promise.allSettled(Array.from({ length: 20 }, (_, n) => handler.put!(context('/same-new'), { n })))
+      assert.deepEqual(new Set(results.map(outcome)), new Set(['ok']))
+      assert.ok(await handler.get(context('/same-new')))
+    })
   })
 })

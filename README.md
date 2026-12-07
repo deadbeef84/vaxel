@@ -80,7 +80,7 @@ Built-in handlers:
   - **Watch:** follows the database's `_changes` feed, so subscribers also see changes made by other CouchDB clients and by replication. One feed per handler runs while anything is watched, and it reconnects from its last sequence number if the connection drops.
   - **Setup:** credentials in `url` are sent as basic auth, and the database is created on first use unless `create: false`.
   - **Tests:** they run against `COUCHDB_URL` (e.g. `http://admin:secret@127.0.0.1:5984`) and are skipped without it.
-- `mongodbRecordHandler({ collection, id?, revField? })` from `@records/server/mongodb`: MongoDB documents in a `Collection` you pass in. It needs the `mongodb` driver (7.x) installed alongside the server.
+- `mongodbRecordHandler({ collection, id?, revField?, maxBatchSize? })` from `@records/server/mongodb`: MongoDB documents in a `Collection` you pass in. It needs the `mongodb` driver (7.x) installed alongside the server.
 
   ```ts
   import { MongoClient } from 'mongodb'
@@ -93,6 +93,7 @@ Built-in handlers:
   - **Values:** the value is the document without `_id` and the rev field, so values must be JSON objects. `_id` is the record path as a string.
   - **Revs:** each write stores a new random UUID in `_rev` (or `revField`). A document written by another application without a rev gets one derived from its content, so changes to it are still noticed.
   - **Writes** are single atomic operations: a conditional write filters on the rev, so a stale or missing record is a `conflict`, and a write without a rev is an upsert.
+  - **Batching:** reads made in the same event loop turn go to MongoDB as one `find` with `$in`, and writes as one client `bulkWrite` (MongoDB 8.0+; older servers get one write at a time), at most `maxBatchSize` (default 100) documents each. Each record still succeeds or fails on its own, and a document a collection validator rejects is a `bad_request` that doesn't fail the others.
   - **Watch:** follows one change stream on the collection, so subscribers also see writes made by other MongoDB clients. Change streams need a replica set or sharded cluster. The driver resumes the stream after a dropped connection, and the handler reopens it after anything the driver can't resume, such as a dropped collection.
   - **Tests:** they run against `MONGODB_URL` (a replica set, e.g. `mongodb://127.0.0.1:27017/?directConnection=true`) and are skipped without it.
 
