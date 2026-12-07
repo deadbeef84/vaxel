@@ -61,8 +61,35 @@ async function spawnScript<T>(script: string, args: string[]): Promise<ChildProc
   }
 }
 
+/**
+ * CouchDB database for the CouchDB scenarios, which run only when COUCHDB_URL
+ * is set. The server process creates it, and drops it when it exits.
+ */
+export const couchBenchDb = process.env.COUCHDB_URL
+  ? `${process.env.COUCHDB_URL.replace(/\/+$/, '')}/records_bench_${process.pid}`
+  : undefined
+
+/** A CouchDB URL without its credentials (fetch() refuses those), plus them as a basic auth header. */
+export function couchTarget(url: string): { url: string; headers: Record<string, string> } {
+  const target = new URL(url)
+  const credentials = `${decodeURIComponent(target.username)}:${decodeURIComponent(target.password)}`
+  target.username = target.password = ''
+  return { url: target.href, headers: { authorization: `Basic ${Buffer.from(credentials).toString('base64')}` } }
+}
+
+/** fetch() against CouchDB, as another application would talk to it. */
+export function couchFetch(url: string, init: { method?: string; body?: unknown } = {}): Promise<Response> {
+  const target = couchTarget(url)
+  return fetch(target.url, {
+    method: init.method,
+    headers: { ...target.headers, 'content-type': 'application/json' },
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  })
+}
+
 /** Start `bench/server.ts` in a child process and wait until it listens. */
 export async function startServer(args: string[] = []): Promise<ServerProcess> {
+  if (couchBenchDb) args = [...args, '--couchdb', couchBenchDb]
   const child = await spawnScript<{ port: number; tcpPort: number }>('./server.ts', args)
   return { ...child, host: `127.0.0.1:${child.ready.port}`, tcpPort: child.ready.tcpPort }
 }

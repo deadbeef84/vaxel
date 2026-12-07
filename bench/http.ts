@@ -5,7 +5,7 @@
 import type { EventEmitter } from 'node:events'
 import { parseArgs } from 'node:util'
 import autocannon from 'autocannon'
-import { format, printTable, startServer, summarize } from './lib.ts'
+import { couchBenchDb, couchTarget, format, printTable, startServer, summarize } from './lib.ts'
 
 const { values } = parseArgs({
   options: {
@@ -28,6 +28,8 @@ const randomKey = () => Math.floor(Math.random() * KEYS)
 interface Scenario {
   name: string
   auth?: boolean
+  /** Needs COUCHDB_URL. */
+  couchdb?: boolean
   options: (host: string, etag: string) => autocannon.Options
 }
 
@@ -76,6 +78,28 @@ const scenarios: Scenario[] = [
       body: JSON.stringify({ n: 2 }),
     }),
   },
+  {
+    name: 'GET couchdb',
+    couchdb: true,
+    options: (host) => ({ url: `http://${host}/couch/1` }),
+  },
+  {
+    // Baseline: the same document read from CouchDB itself, without the records server.
+    name: 'GET couchdb directly (baseline)',
+    couchdb: true,
+    options: () => {
+      const target = couchTarget(`${couchBenchDb}/${encodeURIComponent('/couch/1')}`)
+      return { url: target.url, headers: target.headers }
+    },
+  },
+  {
+    name: `PUT couchdb, ${KEYS} keys`,
+    couchdb: true,
+    options: (host) => ({
+      url: `http://${host}`,
+      requests: [{ method: 'PUT', body: value, setupRequest: (req) => ({ ...req, path: `/couch/${randomKey()}` }) }],
+    }),
+  },
 ]
 
 /**
@@ -95,14 +119,16 @@ function run(options: autocannon.Options): Promise<{ result: autocannon.Result; 
 const rows: Array<Record<string, string>> = []
 
 for (const auth of [false, true]) {
-  const selected = scenarios.filter((s) => Boolean(s.auth) === auth && (!filter || filter.test(s.name)))
+  const selected = scenarios.filter(
+    (s) => Boolean(s.auth) === auth && (!s.couchdb || couchBenchDb) && (!filter || filter.test(s.name)),
+  )
   if (selected.length === 0) continue
 
   const server = await startServer(auth ? ['--auth'] : [])
   try {
     const headers: Record<string, string> = auth ? { authorization: 'Bearer bench' } : {}
     let etag = ''
-    for (const path of ['/mem/1', '/sql/1']) {
+    for (const path of couchBenchDb ? ['/mem/1', '/sql/1', '/couch/1'] : ['/mem/1', '/sql/1']) {
       const res = await fetch(`http://${server.host}${path}`, { method: 'PUT', headers, body: value })
       if (path === '/mem/1') etag = res.headers.get('etag') ?? ''
     }
