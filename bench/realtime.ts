@@ -203,6 +203,11 @@ const requestScenarios: RequestScenario[] = [
   { name: `put sqlite, ${KEYS} keys`, op: async (c) => (await c.request({ op: 'put', path: `/sql/${randomKey()}`, value })).ok },
   { name: 'get couchdb', couchdb: true, op: async (c) => (await c.request({ op: 'get', path: '/couch/1' })).ok },
   {
+    name: `get couchdb, ${KEYS} keys`,
+    couchdb: true,
+    op: async (c) => (await c.request({ op: 'get', path: `/couch/${randomKey()}` })).ok,
+  },
+  {
     name: `put couchdb, ${KEYS} keys`,
     couchdb: true,
     op: async (c) => (await c.request({ op: 'put', path: `/couch/${randomKey()}`, value })).ok,
@@ -237,7 +242,10 @@ async function runRequests(server: ServerProcess, transport: Transport): Promise
     memRev = (await clients[0]!.request({ op: 'put', path: '/mem/1', value })).rev!
     await clients[0]!.request({ op: 'put', path: '/sql/1', value })
     await clients[0]!.request({ op: 'put', path: '/remote/1', value })
-    if (couchBenchDb) await clients[0]!.request({ op: 'put', path: '/couch/1', value })
+    if (couchBenchDb) {
+      // Every key exists, so the random-key reads find a document.
+      await Promise.all(Array.from({ length: KEYS }, (_, i) => clients[i % clients.length]!.request({ op: 'put', path: `/couch/${i}`, value })))
+    }
 
     for (const scenario of requestScenarios.filter((s) => selected(s.name) && (!s.couchdb || couchBenchDb))) {
       process.stderr.write(`running ${transport} ${scenario.name}…\n`)

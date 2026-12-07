@@ -1,11 +1,35 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import http from 'node:http'
 import { after, before, describe, test } from 'node:test'
-import { couchdbRecordHandler, createServer } from '../src/index.ts'
+import { couchdbRecordHandler, createServer, RecordError, type Context, type RecordHandler } from '../src/index.ts'
 import { Client, start, tick } from './helpers.ts'
 
 // Needs a CouchDB server, e.g. `COUCHDB_URL=http://admin:secret@127.0.0.1:5984`.
 const couchUrl = process.env.COUCHDB_URL
+
+/** Records the method and path of every request sent through it. */
+class RecordingAgent extends http.Agent {
+  readonly sent: string[] = []
+  constructor() {
+    super({ keepAlive: true })
+    const addRequest = (this as any).addRequest
+    ;(this as any).addRequest = (req: http.ClientRequest, options: unknown) => {
+      this.sent.push(`${req.method} ${req.path.replace(/\?.*/, '')}`)
+      return addRequest.call(this, req, options)
+    }
+  }
+}
+
+const context = (path: string, rev?: string): Context => ({
+  op: 'get',
+  path,
+  params: {},
+  query: {},
+  rev,
+  auth: undefined,
+  signal: new AbortController().signal,
+})
 
 describe('couchdbRecordHandler', { skip: couchUrl ? false : 'COUCHDB_URL is not set' }, () => {
   const dbUrl = `${couchUrl?.replace(/\/+$/, '')}/records_test_${randomUUID().replaceAll('-', '')}`
@@ -115,5 +139,86 @@ describe('couchdbRecordHandler', { skip: couchUrl ? false : 'COUCHDB_URL is not 
       client.close()
       other.close()
     }
+  })
+
+  describe('batching', () => {
+    const batchDb = `${dbUrl}_batch`
+    let agent: RecordingAgent
+    let handler: RecordHandler<Record<string, unknown>>
+    const requests = () => agent.sent.filter((r) => !r.endsWith('_batch'))
+
+    before(async () => {
+      agent = new RecordingAgent()
+      handler = couchdbRecordHandler({ url: batchDb, agent, maxBatchSize: 100, id: (ctx) => ctx.path.slice(1) })
+      await handler.get(context('/warmup'))
+    })
+    after(async () => {
+      agent.destroy()
+      const target = new URL(batchDb)
+      await fetch(`${target.origin}${target.pathname}`, {
+        method: 'DELETE',
+        headers: { authorization: `Basic ${Buffer.from(`${decodeURIComponent(target.username)}:${decodeURIComponent(target.password)}`).toString('base64')}` },
+      })
+    })
+
+    test('reads in the same turn share one _all_docs request, at most maxBatchSize documents each', async () => {
+      await Promise.all(['a', 'b'].map((id) => handler.put!(context(`/${id}`), { id })))
+      agent.sent.length = 0
+
+      const ids = ['a', 'missing', 'b', 'a']
+      const entries = await Promise.all(ids.map((id) => handler.get(context(`/${id}`))))
+      assert.deepEqual(
+        entries.map((e) => e?.value ?? null),
+        [{ id: 'a' }, null, { id: 'b' }, { id: 'a' }],
+      )
+      assert.equal(requests().length, 1)
+      assert.match(requests()[0]!, /\/_all_docs$/)
+
+      agent.sent.length = 0
+      await Promise.all(Array.from({ length: 250 }, (_, i) => handler.get(context(`/many-${i}`))))
+      assert.equal(requests().length, 3)
+    })
+
+    test('writes in the same turn share one _bulk_docs request, and fail independently', async () => {
+      const a = await handler.put!(context('/w-a'), { n: 0 })
+      agent.sent.length = 0
+
+      const results = await Promise.allSettled([
+        handler.put!(context('/w-a', a.rev), { n: 1 }),
+        handler.put!(context('/w-a', a.rev), { n: 2 }),
+        handler.put!(context('/w-b'), { n: 1 }),
+        handler.put!(context('/w-missing', '1-abc'), { n: 1 }),
+        handler.delete!(context('/w-none')),
+      ])
+      assert.deepEqual(
+        results.map((r) => (r.status === 'fulfilled' ? 'ok' : (r.reason as RecordError).code)),
+        // Two writes from the same rev: only the first wins. A rev for a missing document conflicts.
+        ['ok', 'conflict', 'ok', 'conflict', 'ok'],
+      )
+      // One batched rev lookup, then one batched write.
+      assert.equal(requests().length, 2)
+      assert.match(requests()[0]!, /\/_all_docs$/)
+      assert.match(requests()[1]!, /\/_bulk_docs$/)
+      assert.deepEqual((await handler.get(context('/w-a')))?.value, { n: 1 })
+    })
+
+    test('writes without a rev to the same document all go through', async () => {
+      await Promise.all(Array.from({ length: 20 }, (_, n) => handler.put!(context('/same'), { n })))
+      const final = await handler.get(context('/same'))
+      assert.match(final!.rev, /^20-/)
+    })
+
+    test('a document CouchDB rejects fails alone', async () => {
+      // Ids starting with _ are reserved: CouchDB rejects the whole _bulk_docs request.
+      const results = await Promise.allSettled([
+        handler.put!(context('/fine-1'), { ok: true }),
+        handler.put!(context('/_reserved'), { ok: false }),
+        handler.put!(context('/fine-2'), { ok: true }),
+      ])
+      assert.deepEqual(
+        results.map((r) => (r.status === 'fulfilled' ? 'ok' : (r.reason as RecordError).code)),
+        ['ok', 'bad_request', 'ok'],
+      )
+    })
   })
 })

@@ -84,6 +84,14 @@ const scenarios: Scenario[] = [
     options: (host) => ({ url: `http://${host}/couch/1` }),
   },
   {
+    name: `GET couchdb, ${KEYS} keys`,
+    couchdb: true,
+    options: (host) => ({
+      url: `http://${host}`,
+      requests: [{ method: 'GET', setupRequest: (req) => ({ ...req, path: `/couch/${randomKey()}` }) }],
+    }),
+  },
+  {
     // Baseline: the same document read from CouchDB itself, without the records server.
     name: 'GET couchdb directly (baseline)',
     couchdb: true,
@@ -131,6 +139,12 @@ for (const auth of [false, true]) {
     for (const path of couchBenchDb ? ['/mem/1', '/sql/1', '/couch/1'] : ['/mem/1', '/sql/1']) {
       const res = await fetch(`http://${server.host}${path}`, { method: 'PUT', headers, body: value })
       if (path === '/mem/1') etag = res.headers.get('etag') ?? ''
+    }
+    if (couchBenchDb) {
+      // Every key exists, so the random-key reads find a document.
+      await Promise.all(
+        Array.from({ length: KEYS }, (_, i) => fetch(`http://${server.host}/couch/${i}`, { method: 'PUT', headers, body: value })),
+      )
     }
 
     for (const scenario of selected) {

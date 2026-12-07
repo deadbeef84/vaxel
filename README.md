@@ -72,10 +72,11 @@ Built-in handlers:
 
 - `memoryRecordHandler({ key?, store? })`: in-process `Map`. Pass the same `MemoryStore` to several handlers or servers and they see each other's writes through `watch`.
 - `sqliteRecordHandler({ db, table?, key? })`: a `node:sqlite` table holding JSON text, with UUID revs and conditional updates. No `watch`. Use it as the reference when writing other adapters.
-- `couchdbRecordHandler({ url, id?, create?, headers?, agent? })`: CouchDB documents over its HTTP API, with no extra dependencies. Requests go through `node:http` with a keep-alive `agent` (pass your own to tune the pool), which costs about half the CPU per request of `fetch`.
+- `couchdbRecordHandler({ url, id?, create?, headers?, agent?, maxBatchSize? })`: CouchDB documents over its HTTP API, with no extra dependencies. Requests go through `node:http` with a keep-alive `agent` (pass your own to tune the pool), which costs about half the CPU per request of `fetch`.
   - **Values:** the value is the document body without `_id`, `_rev` and other `_` fields, so values must be JSON objects (others get `bad_request`).
   - **Revs:** the rev is the document's `_rev`, so conditional writes map onto CouchDB's own conflict detection.
   - **Writes without a rev** read the current `_rev` first, and retry if another writer gets in between.
+  - **Batching:** reads made in the same event loop turn go to CouchDB as one `_all_docs` request (a document read many times is fetched once), and writes and deletes as one `_bulk_docs` request, at most `maxBatchSize` (default 100) documents each. Each record still succeeds or fails on its own: a batch isn't a transaction, and a document CouchDB rejects doesn't fail the others.
   - **Watch:** follows the database's `_changes` feed, so subscribers also see changes made by other CouchDB clients and by replication. One feed per handler runs while anything is watched, and it reconnects from its last sequence number if the connection drops.
   - **Setup:** credentials in `url` are sent as basic auth, and the database is created on first use unless `create: false`.
   - **Tests:** they run against `COUCHDB_URL` (e.g. `http://admin:secret@127.0.0.1:5984`) and are skipped without it.
@@ -276,8 +277,8 @@ The load benchmarks start [`bench/server.ts`](bench/server.ts) in a child proces
 
 With `COUCHDB_URL` set (e.g. `http://admin:password@127.0.0.1:5984`), the server also routes `/couch/:id` to a throwaway `records_bench_<pid>` database, dropped on exit, and CouchDB scenarios run as well:
 
-- `bench/http.ts`: GET and PUT through the server, plus GET straight from CouchDB as a baseline.
-- `bench/realtime.ts`: get and put over each transport, and a **CouchDB feed** table. Its writes are made directly in CouchDB at `--rate`, and it measures how long they take to reach subscribers through the `_changes` feed. Latencies are recorded per request with sub-millisecond resolution. autocannon's own histogram only has whole milliseconds and skips 304s.
+- `bench/http.ts`: GET of one document and of 1000 random ones, and PUT, through the server, plus GET straight from CouchDB as a baseline.
+- `bench/realtime.ts`: get (one document and 1000 random ones) and put over each transport, and a **CouchDB feed** table. Its writes are made directly in CouchDB at `--rate`, and it measures how long they take to reach subscribers through the `_changes` feed. Latencies are recorded per request with sub-millisecond resolution. autocannon's own histogram only has whole milliseconds and skips 304s.
 
 Options (all optional):
 
