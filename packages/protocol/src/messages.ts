@@ -10,8 +10,11 @@ export interface Entry<T = unknown> {
   rev: Rev
 }
 
-/** Request ops. `register`/`unregister` take a route pattern as `path`. */
-export type RequestOp = 'get' | 'put' | 'patch' | 'delete' | 'sub' | 'unsub' | 'register' | 'unregister'
+/**
+ * Request ops. `register`/`unregister` take a route pattern as `path`; `list`
+ * takes one too, optionally with some params filled in (`/orgs/acme/users/:id`).
+ */
+export type RequestOp = 'get' | 'put' | 'patch' | 'delete' | 'sub' | 'unsub' | 'register' | 'unregister' | 'list'
 
 export interface Request {
   id?: unknown
@@ -19,6 +22,10 @@ export interface Request {
   path: string
   rev?: Rev | null
   value?: unknown
+  /** `list`: most paths to return (default 100, at most 1000). */
+  limit?: number | null
+  /** `list`: where to continue, from a previous reply. */
+  cursor?: string | null
 }
 
 export interface Reply {
@@ -28,6 +35,17 @@ export interface Reply {
   value?: unknown
   rev?: Rev | null
   unchanged?: true
+  /** `list`: record paths, sorted. */
+  items?: string[]
+  /** `list`: pass back to get the next page; absent on the last one. */
+  cursor?: string | null
+}
+
+/** A page of record paths, as `list` returns it. */
+export interface ListPage {
+  items: string[]
+  /** Pass back to get the next page; absent on the last one. */
+  cursor?: string
 }
 
 export interface ErrorReply {
@@ -44,8 +62,11 @@ export interface Update {
   rev: Rev | null
 }
 
-/** Operations the server asks a client handler to perform. */
-export type CallOp = 'get' | 'put' | 'patch' | 'delete' | 'watch' | 'unwatch'
+/**
+ * Operations the server asks a client handler to perform. For `list`, `value`
+ * is `{ limit, cursor }` and the result's value a ListPage.
+ */
+export type CallOp = 'get' | 'put' | 'patch' | 'delete' | 'watch' | 'unwatch' | 'list'
 
 /** Server → client handler: run `op` for `path`, which matched the registered `pattern`. */
 export interface Call {

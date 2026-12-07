@@ -3,11 +3,12 @@ import type { ChangeStream, ChangeStreamDocument, ClientBulkWriteModel, ClientBu
 import { BadRequestError, ConflictError, RecordError } from '@records/protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
 import { batched } from './batched.ts'
+import { listByPath } from './list.ts'
 
 export interface MongodbRecordHandlerOptions {
   /** Collection holding the records, one document each, with the record id as a string `_id`. */
   collection: Collection<any>
-  /** Document `_id` for a request. Default: the record path. */
+  /** Document `_id` for a request. Default: the record path. With another id, the handler can't `list`. */
   id?: (ctx: Context) => string
   /** Field the handler keeps the rev in. Default `_rev`. */
   revField?: string
@@ -195,7 +196,13 @@ export function mongodbRecordHandler<T extends Record<string, unknown> = Record<
     }, 1000)
   }
 
-  return {
+  /** Document ids in [from, to), sorted. A string range only matches string ids. */
+  async function scanIds(from: string, to: string, limit: number): Promise<string[]> {
+    const docs = await collection.find({ _id: { $gte: from, $lt: to } }, { projection: { _id: 1 } }).sort({ _id: 1 }).limit(limit).toArray()
+    return docs.map((doc) => doc._id as string)
+  }
+
+  const handler: RecordHandler<T> = {
     async get(ctx) {
       return toEntry(await loadDoc(docId(ctx)))
     },
@@ -259,6 +266,8 @@ export function mongodbRecordHandler<T extends Record<string, unknown> = Record<
       return unwatch
     },
   }
+  if (!options.id) handler.list = (ctx, list) => listByPath(scanIds, ctx.params, list)
+  return handler
 }
 
 /** The server's error code for an unknown command: the client bulkWrite needs MongoDB 8.0. */

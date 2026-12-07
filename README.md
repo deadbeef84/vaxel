@@ -61,6 +61,7 @@ interface RecordHandler<T> {
   patch?(ctx, patch: unknown): Promise<Entry<T>>     // optional, see below
   delete?(ctx): Promise<void>
   watch?(ctx, emit: (entry: Entry<T> | null) => void): Unwatch | Promise<Unwatch>
+  list?(ctx, options: { pattern, limit, cursor? }): Promise<{ items: string[]; cursor?: string }>
 }
 ```
 
@@ -69,6 +70,22 @@ interface RecordHandler<T> {
 - `put` and `delete` must throw `ConflictError` when `ctx.rev` is set and doesn't match the stored rev.
 - Missing `put`/`delete` makes the operation return `method_not_allowed`. Without `patch`, the server applies an [RFC 7396 merge patch](https://www.rfc-editor.org/rfc/rfc7396) itself: `get`, merge, then `put` guarded by the rev it read.
 - `watch` is optional. Implement it when the store can change behind the server's back. It is started when a record gets its first subscriber and stopped after the last one leaves. Emit `null` for a deletion.
+- `list` is optional: it returns the paths of the route's records, sorted, a page at a time (see [Listing](#listing)). `options.pattern` is the route pattern, and `ctx.params` holds any params the caller fixed. Return a `cursor` when there may be more. Stores keyed by record path can use the server's `listByPath` helper, which is how the built-in handlers list. Without `list`, listing gets `method_not_allowed`.
+
+### Listing
+
+A list is addressed by route pattern. `list('/users/:id')` returns the paths of that route's records. Writing a value in place of a param fixes it: `list('/orgs/acme/users/:id')` lists only acme's users of the route `/orgs/:org/users/:id`, and the handler sees `params: { org: 'acme' }`. A path with no param left open names a single record, and gets `bad_request`.
+
+```ts
+let page = await client.list('/users/:id', { limit: 50 }) // { items: ['/users/ada', …], cursor: '…' }
+while (page.cursor) page = await client.list('/users/:id', { limit: 50, cursor: page.cursor })
+```
+
+- **Pages:** at most `limit` paths (default 100, at most 1000), in sorted order. A `cursor` is returned when there may be more; it's opaque, so pass it back as is.
+- **Paths only:** fetch values with `get` or `sub` as needed.
+- **Not live:** a list is a one-off request. To follow records, subscribe to them.
+- **Authorization:** `authorize` sees it as `op: 'list'`, with `path` as written and the fixed `params`.
+- **Built-in handlers:** the memory, sqlite, CouchDB and MongoDB handlers list when their key or id is the record path (the default). They scan from the pattern's fixed prefix, and the cursor is the last path returned. With a custom `key` or `id`, they can't map keys back to paths, so they don't list.
 
 Built-in handlers:
 
@@ -143,6 +160,7 @@ interface AuthenticationHandler<A> {
 | `PUT /path` JSON body (`If-Match`) | `200` + value + new `ETag` |
 | `PATCH /path` merge-patch body (`If-Match`) | `200` + value + new `ETag`, `404` if missing |
 | `DELETE /path` (`If-Match`) | `204` |
+| `GET /users/:id?list&limit=50&cursor=…` | `200` + `{ "items": [paths], "cursor"? }`: [listing](#listing) |
 
 The `ETag` is the rev, URI-encoded and quoted. Errors return `{ "error": { "code", "message" } }` with status `400 bad_request`, `401 unauthorized`, `403 forbidden`, `404 not_found`, `405 method_not_allowed`, `412 conflict`, `413 payload_too_large`, `500 internal`, or, for records served by a [client handler](#client-handlers), `503 unavailable` and `504 timeout`.
 
@@ -158,11 +176,13 @@ Connect to `/ws` (configurable with `wsPath`). By default every message is JSON,
 { "id": 4, "op": "delete", "path": "/users/1" }
 { "id": 5, "op": "sub",    "path": "/users/1", "rev": "7" }
 { "id": 6, "op": "unsub",  "path": "/users/1" }
+{ "id": 7, "op": "list",   "path": "/users/:id", "limit": 50, "cursor": "…" }
 
 // replies
 { "id": 1, "ok": true, "value": { "name": "Ada" }, "rev": "8" }
 { "id": 1, "ok": true, "unchanged": true, "rev": "7" }
 { "id": 5, "ok": true, "path": "/users/1", "value": null, "rev": null }   // record doesn't exist (yet)
+{ "id": 7, "ok": true, "items": ["/users/1", "/users/2"], "cursor": "…" } // cursor null on the last page
 { "id": 2, "ok": false, "error": { "code": "conflict", "message": "Revision mismatch" } }
 
 // pushed to subscribers
@@ -200,11 +220,13 @@ The same operations are available in a binary encoding: each message is a Messag
 | | `[7 REGISTER, id, pattern]`, `[8 UNREGISTER, id, pattern]` |
 | | `[9 RESULT, callId, value, rev]`, `[10 RESULT_ERROR, callId, code, message]` |
 | | `[11 CHANGE, path, value, rev]` |
+| | `[12 LIST, id, pattern, limit?, cursor?]` |
 | server → client | `[16 REPLY, id, value, rev, flags, path]`: flags bit 0 = unchanged |
 | | `[17 ERROR, id, code, message]` |
 | | `[18 UPDATE, path, value, rev]`: value and rev nil = deleted |
 | | `[19 CALL, callId, op, pattern, path, params, query, rev, value]` |
 | | `[20 END, path, code, message]` |
+| | `[21 LIST_REPLY, id, items, cursor]`: cursor nil on the last page |
 
 - Record values are MessagePack values, so binary data (`Buffer`/`Uint8Array`) survives the round trip. Handlers that store JSON, like the sqlite handler, still need JSON-compatible values.
 - On TCP, when the server has an `AuthenticationHandler`, the first frame must be `AUTH`. Frames sent right behind it are held until it succeeds. A failed `AUTH`, or any other frame first, gets an `ERROR` and the connection is closed. Without an auth handler, `AUTH` is optional.
@@ -226,7 +248,7 @@ await provider.register('/weather/:city', {
 })
 ```
 
-- **Contract:** a `ClientRecordHandler` has the `RecordHandler` shape: `get(ctx)` and optional `put`, `patch`, `delete` and `watch`, sync or async. `ctx` has `op`, `pattern`, `path`, `params`, `query` and the caller's `rev`. Throw a `RecordError`, such as `ConflictError` from `@records/client`, to answer with that code. Any other error becomes `internal`, and a missing `put` or `delete` becomes `method_not_allowed`. Without `patch` the client does get, merge patch, then put.
+- **Contract:** a `ClientRecordHandler` has the `RecordHandler` shape: `get(ctx)` and optional `put`, `patch`, `delete`, `watch` and `list(ctx, { limit, cursor })`, sync or async. `ctx` has `op`, `pattern`, `path`, `params`, `query` and the caller's `rev`. Throw a `RecordError`, such as `ConflictError` from `@records/client`, to answer with that code. Any other error becomes `internal`, and a missing `put` or `delete` becomes `method_not_allowed`. Without `patch` the client does get, merge patch, then put.
 - **Watch:** the server calls `watch` when a path gets its first subscriber, and the returned function when the last one leaves. Changes passed to `emit` reach subscribers, deduplicated by rev, like a server-side handler's. Without `watch`, subscribers only see writes made through the server.
 - **Several clients per pattern:** any number of clients may register the same pattern. Requests and watches are spread across them round-robin.
 - **When a client goes away** (disconnect or `unregister`):
@@ -286,7 +308,7 @@ const server = createServer({
 
 `@records/ui` is a browser app for looking at a running server:
 
-- **Records:** open any path and watch its value live, with its rev and recent changes. You can edit it as JSON, create it or delete it. A save sends the rev you started from, so if someone else changed the record meanwhile you get a conflict, with the option to overwrite. Pick a pattern from the list and the UI selects its first `:param` for you to type over.
+- **Records:** open any path and watch its value live, with its rev and recent changes. A pattern with a param left open, such as `/users/:id`, lists the route's records instead. You can edit it as JSON, create it or delete it. A save sends the rev you started from, so if someone else changed the record meanwhile you get a conflict, with the option to overwrite. Pick a pattern from the list and the UI selects its first `:param` for you to type over.
 - **Patterns** and **Sessions:** the [inspection records](#inspecting-the-server), live. A session's page lists its subscriptions, linked to the records.
 
 It talks to the server over the WebSocket with `@records/client`, with an optional bearer token and either encoding. Build it once with `npm run build:ui`, then serve it in one of two ways.
@@ -312,7 +334,7 @@ The UI remembers the server address and encoding in `localStorage`, and the toke
 
 ## Clients
 
-`@records/client` has two clients with the same API: `get`, `put`, `patch`, `delete`, `sub`, `unsub` and the general `request(op, path, { rev, value })`. Each returns the reply (`{ value, rev, unchanged?, path? }`) or rejects with a `RequestError` whose `code` is the protocol error code. Requests are pipelined and matched by id. `on('update', …)` receives subscription updates, `on('end', …)` subscriptions that ended, and `on('close', …)` connection loss, which also rejects pending requests. `register(pattern, handler)` and `unregister(pattern)` make the client a [client handler](#client-handlers).
+`@records/client` has two clients with the same API: `get`, `put`, `patch`, `delete`, `sub`, `unsub`, `list(pattern, { limit, cursor })` ([listing](#listing)) and the general `request(op, path, { rev, value })`. Each returns the reply (`{ value, rev, unchanged?, path? }`) or rejects with a `RequestError` whose `code` is the protocol error code. Requests are pipelined and matched by id. `on('update', …)` receives subscription updates, `on('end', …)` subscriptions that ended, and `on('close', …)` connection loss, which also rejects pending requests. `register(pattern, handler)` and `unregister(pattern)` make the client a [client handler](#client-handlers).
 
 ```ts
 import { TcpClient, WebSocketClient } from '@records/client'

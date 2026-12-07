@@ -16,14 +16,16 @@ import { normalizePath } from './path.ts'
 import type { RecordServer } from './server.ts'
 import type { Entry } from './types.ts'
 
-const OPS = new Set<string>(['get', 'put', 'patch', 'delete', 'sub', 'unsub', 'register', 'unregister'])
+const OPS = new Set<string>(['get', 'put', 'patch', 'delete', 'sub', 'unsub', 'register', 'unregister', 'list'])
 
 export function validateRequest(msg: unknown): Request {
   if (typeof msg !== 'object' || msg === null) throw new BadRequestError('Message must be an object')
-  const { op, path, rev } = msg as Record<string, unknown>
+  const { op, path, rev, limit, cursor } = msg as Record<string, unknown>
   if (typeof op !== 'string' || !OPS.has(op)) throw new BadRequestError('Unknown op')
   if (typeof path !== 'string' || !path.startsWith('/')) throw new BadRequestError('path must start with "/"')
   if (rev !== undefined && rev !== null && typeof rev !== 'string') throw new BadRequestError('rev must be a string')
+  if (limit !== undefined && limit !== null && !Number.isInteger(limit)) throw new BadRequestError('limit must be an integer')
+  if (cursor !== undefined && cursor !== null && typeof cursor !== 'string') throw new BadRequestError('cursor must be a string')
   return msg as Request
 }
 
@@ -232,6 +234,10 @@ export class Session {
       case 'unregister': {
         server.unregisterRemote(msg.path, this)
         return { id, ok: true, path: msg.path }
+      }
+      case 'list': {
+        const page = await server.list(msg.path, { limit: msg.limit ?? undefined, cursor: msg.cursor ?? undefined, auth, signal })
+        return { id, ok: true, items: page.items, cursor: page.cursor ?? null }
       }
     }
   }

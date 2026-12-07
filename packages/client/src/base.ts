@@ -8,6 +8,7 @@ import {
   type ClientMessage,
   type End,
   type Entry,
+  type ListPage,
   type Message,
   type Reply,
   type RequestOp,
@@ -19,6 +20,10 @@ export interface RequestOptions {
   /** Rev the client holds: "unchanged" for get/sub, a precondition for writes. */
   rev?: Rev
   value?: unknown
+  /** `list`: most paths to return. */
+  limit?: number
+  /** `list`: where to continue. */
+  cursor?: string
 }
 
 /** Rejection for an error reply from the server. `code` is the protocol error code, e.g. `conflict`. */
@@ -34,7 +39,7 @@ export class RequestError extends Error {
 
 /** What a client handler is asked to do, for a path matching its registered pattern. */
 export interface CallContext {
-  op: 'get' | 'put' | 'patch' | 'delete' | 'watch'
+  op: 'get' | 'put' | 'patch' | 'delete' | 'watch' | 'list'
   pattern: string
   path: string
   params: Record<string, string | undefined>
@@ -59,6 +64,12 @@ export interface ClientRecordHandler<T = unknown> {
   delete?(ctx: CallContext): MaybePromise<void>
   /** Called when the path gets its first subscriber; report changes with `emit` until the returned function is called. */
   watch?(ctx: CallContext, emit: (entry: Entry<T> | null) => void): MaybePromise<() => void>
+  /**
+   * Optional: paths of the records matching `ctx.pattern` whose params agree
+   * with `ctx.params` (the ones the caller fixed), sorted, at most `limit`.
+   * Return a `cursor` when there may be more; it comes back on the next call.
+   */
+  list?(ctx: CallContext, options: { limit: number; cursor?: string }): MaybePromise<ListPage>
 }
 
 interface Events {
@@ -94,7 +105,19 @@ export abstract class BaseClient {
 
   /** Send a request. Resolves with the reply, rejects with RequestError on an error reply. */
   request(op: RequestOp, path: string, options: RequestOptions = {}): Promise<Reply> {
-    return this.call((id) => this.sendMessage({ id, op, path, rev: options.rev, value: options.value }))
+    return this.call((id) =>
+      this.sendMessage({ id, op, path, rev: options.rev, value: options.value, limit: options.limit, cursor: options.cursor }),
+    )
+  }
+
+  /**
+   * List the paths of a route's records, a page at a time. `pattern` is the
+   * route pattern, optionally with params filled in: `/orgs/acme/users/:id`.
+   * Pass the returned `cursor` to get the next page.
+   */
+  async list(pattern: string, options: { limit?: number; cursor?: string } = {}): Promise<ListPage> {
+    const reply = await this.request('list', pattern, options)
+    return reply.cursor ? { items: reply.items ?? [], cursor: reply.cursor } : { items: reply.items ?? [] }
   }
 
   get(path: string, rev?: Rev) {
@@ -241,6 +264,13 @@ export abstract class BaseClient {
             this.#watches.set(path, { pattern: call.pattern, unwatch })
           }
           break
+        case 'list': {
+          if (!handler.list) throw new MethodNotAllowedError(`This client can't list ${call.pattern}`)
+          const { limit, cursor } = (call.value ?? {}) as { limit?: number; cursor?: string | null }
+          const page = await handler.list(ctx, { limit: limit ?? 100, cursor: cursor ?? undefined })
+          this.sendMessage({ type: 'result', id, ok: true, value: page, rev: null })
+          return
+        }
       }
       this.sendMessage({ type: 'result', id, ok: true, value: entry?.value ?? null, rev: entry?.rev ?? null })
     } catch (err) {

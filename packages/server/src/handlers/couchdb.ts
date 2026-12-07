@@ -3,6 +3,7 @@ import https from 'node:https'
 import { BadRequestError, ConflictError, ForbiddenError, RecordError } from '@records/protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
 import { batched } from './batched.ts'
+import { listByPath } from './list.ts'
 
 export interface CouchdbRecordHandlerOptions {
   /**
@@ -10,7 +11,7 @@ export interface CouchdbRecordHandlerOptions {
    * in the URL are sent as basic auth.
    */
   url: string | URL
-  /** Document id for a request. Default: the record path. */
+  /** Document id for a request. Default: the record path. With another id, the handler can't `list`. */
   id?: (ctx: Context) => string
   /** Create the database on first use if it doesn't exist. Default true. */
   create?: boolean
@@ -266,7 +267,15 @@ export function couchdbRecordHandler<T extends Record<string, unknown> = Record<
     return first
   }
 
-  return {
+  /** Document ids in [from, to), sorted. Deleted documents aren't in _all_docs. */
+  async function scanIds(from: string, to: string, limit: number): Promise<string[]> {
+    const query = `startkey=${encodeURIComponent(JSON.stringify(from))}&endkey=${encodeURIComponent(JSON.stringify(to))}&inclusive_end=false&limit=${limit}`
+    const res = await request('GET', `${dbPath}/_all_docs?${query}`)
+    if (!ok(res)) throw couchError(res, `list ${db}`)
+    return (JSON.parse(res.body.toString()) as { rows: Array<{ id: string }> }).rows.map((row) => row.id)
+  }
+
+  const handler: RecordHandler<T> = {
     async get(ctx) {
       await ensureDatabase()
       const doc = await loadDoc(docId(ctx))
@@ -316,6 +325,13 @@ export function couchdbRecordHandler<T extends Record<string, unknown> = Record<
       return unwatch
     },
   }
+  if (!options.id) {
+    handler.list = async (ctx, list) => {
+      await ensureDatabase()
+      return listByPath(scanIds, ctx.params, list)
+    }
+  }
+  return handler
 }
 
 const ok = (res: CouchResponse) => res.status >= 200 && res.status < 300

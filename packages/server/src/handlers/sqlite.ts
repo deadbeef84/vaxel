@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { ConflictError } from '@records/protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
+import { listByPath } from './list.ts'
 
 export interface SqliteRecordHandlerOptions {
   db: DatabaseSync
   /** Table name; created if missing. Default `records`. */
   table?: string
-  /** Storage key for a request. Default: the record path. */
+  /** Storage key for a request. Default: the record path. With another key, the handler can't `list`. */
   key?: (ctx: Context) => string
 }
 
@@ -40,8 +41,9 @@ export function sqliteRecordHandler<T = unknown>(options: SqliteRecordHandlerOpt
   const update = db.prepare(`UPDATE ${table} SET value = ?, rev = ? WHERE key = ? AND rev = ?`)
   const remove = db.prepare(`DELETE FROM ${table} WHERE key = ?`)
   const removeIf = db.prepare(`DELETE FROM ${table} WHERE key = ? AND rev = ?`)
+  const range = db.prepare(`SELECT key FROM ${table} WHERE key >= ? AND key < ? ORDER BY key LIMIT ?`)
 
-  return {
+  const handler: RecordHandler<T> = {
     async get(ctx) {
       const row = select.get(key(ctx)) as Row | undefined
       return row ? { value: JSON.parse(row.value) as T, rev: row.rev } : null
@@ -66,4 +68,9 @@ export function sqliteRecordHandler<T = unknown>(options: SqliteRecordHandlerOpt
       }
     },
   }
+  if (!options.key) {
+    handler.list = (ctx, list) =>
+      listByPath((from, to, limit) => (range.all(from, to, limit) as Array<{ key: string }>).map((row) => row.key), ctx.params, list)
+  }
+  return handler
 }

@@ -9,4 +9,4 @@ export {
   NotFoundError,
   RecordError,
 } from '@records/protocol'
-export type { End, Entry, Message, Reply, RequestOp, Rev, Update } from '@records/protocol'
+export type { End, Entry, ListPage, Message, Reply, RequestOp, Rev, Update } from '@records/protocol'

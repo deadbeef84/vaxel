@@ -112,3 +112,13 @@ test('errorFromCode rebuilds known error classes', () => {
   assert.equal(errorFromCode('timeout', 'x').status, 504)
   assert.equal(errorFromCode('weird', 'x').status, 500)
 })
+
+test('list requests and replies round-trip', () => {
+  const request: ClientMessage = { id: 4, op: 'list', path: '/orgs/acme/users/:id', limit: 50, cursor: 'L3VzZXJzL2E' }
+  assert.deepEqual(clientMessageFromWire(decode(encode(toClientWire(request)))), request)
+
+  const page: Message = { id: 4, ok: true, items: ['/orgs/acme/users/ada', '/orgs/acme/users/bob'], cursor: 'next' }
+  assert.deepEqual(fromWire(decode(encode(toWire(page)))), page)
+  const last: Message = { id: 5, ok: true, items: [] }
+  assert.deepEqual(fromWire(decode(encode(toWire(last)))), last)
+})

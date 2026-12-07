@@ -16,12 +16,14 @@
 //     [UNSUB,  id, path]
 //     [REGISTER,     id, pattern]
 //     [UNREGISTER,   id, pattern]
+//     [LIST,         id, pattern, limit?, cursor?]
 //     [RESULT,       callId, value, rev]      answer to a CALL
 //     [RESULT_ERROR, callId, code, message]
 //     [CHANGE,       path, value, rev]        a watched record changed
 //
 //   server → client
 //     [REPLY,  id, value, rev, flags, path]   flags bit 0 = unchanged
+//     [LIST_REPLY, id, items, cursor]          answer to LIST
 //     [ERROR,  id, code, message]
 //     [UPDATE, path, value, rev]               value/rev null = deleted
 //     [CALL,   callId, op, pattern, path, params, query, rev, value]
@@ -46,11 +48,13 @@ export const UNREGISTER = 8
 export const RESULT = 9
 export const RESULT_ERROR = 10
 export const CHANGE = 11
+export const LIST = 12
 export const REPLY = 16
 export const ERROR = 17
 export const UPDATE = 18
 export const CALL = 19
 export const END = 20
+export const LIST_REPLY = 21
 
 export const FLAG_UNCHANGED = 1
 
@@ -66,8 +70,10 @@ export const OP_CODES: Record<RequestOp, number> = {
   unsub: UNSUB,
   register: REGISTER,
   unregister: UNREGISTER,
+  list: LIST,
 }
-export const OP_NAMES: Array<RequestOp | undefined> = [undefined, 'get', 'put', 'patch', 'delete', 'sub', 'unsub', 'register', 'unregister']
+export const OP_NAMES: Array<RequestOp | undefined> = []
+for (const [op, code] of Object.entries(OP_CODES)) OP_NAMES[code] = op as RequestOp
 
 // useRecords: false keeps the encoding plain MessagePack, readable by any implementation.
 const packr = new Packr({ useRecords: false })
@@ -132,6 +138,7 @@ function isUpdate(message: Message): message is Update {
 /** Encode a client message as a wire array. */
 export function toClientWire(message: ClientMessage): unknown[] {
   if (!('type' in message)) {
+    if (message.op === 'list') return [LIST, message.id, message.path, message.limit ?? null, message.cursor ?? null]
     return [OP_CODES[message.op], message.id, message.path, message.rev ?? null, message.value ?? null]
   }
   if (message.type === 'change') return [CHANGE, message.path, message.value, message.rev]
@@ -152,6 +159,8 @@ export function clientMessageFromWire(message: unknown): unknown {
       return { type: 'result', id: message[1], ok: false, error: { code: message[2], message: message[3] } }
     case CHANGE:
       return { type: 'change', path: message[1], value: message[2], rev: message[3] }
+    case LIST:
+      return { id: message[1], op: 'list', path: message[2], limit: message[3], cursor: message[4] }
     default:
       return { id: message[1], op: OP_NAMES[message[0] as number], path: message[2], rev: message[3], value: message[4] }
   }
@@ -195,6 +204,7 @@ export function toWire(message: Message): unknown[] {
     }
   }
   if (!message.ok) return [ERROR, message.id, message.error.code, message.error.message]
+  if (message.items) return [LIST_REPLY, message.id, message.items, message.cursor ?? null]
   return [
     REPLY,
     message.id,
@@ -213,6 +223,11 @@ export function fromWire(frame: unknown): Message {
       const reply: Reply = { id: frame[1], ok: true, value: frame[2], rev: frame[3] }
       if (frame[4] & FLAG_UNCHANGED) reply.unchanged = true
       if (frame[5] !== null && frame[5] !== undefined) reply.path = frame[5]
+      return reply
+    }
+    case LIST_REPLY: {
+      const reply: Reply = { id: frame[1], ok: true, items: frame[2] }
+      if (frame[3] !== null && frame[3] !== undefined) reply.cursor = frame[3]
       return reply
     }
     case ERROR:

@@ -85,6 +85,21 @@ export function createHttpHandler(server: RecordServer) {
         remoteAddress: req.socket.remoteAddress,
       })
 
+      // GET /users/:id?list[&limit=50][&cursor=…] lists the route's records.
+      if (op === 'get' && /[?&]list(=|&|$)/.test(url)) {
+        const query = new URL(url, 'http://records').searchParams
+        const limit = query.has('limit') ? Number(query.get('limit')) : undefined
+        if (limit !== undefined && !Number.isInteger(limit)) throw new BadRequestError('limit must be an integer')
+        const page = await server.list(url.split('?')[0]!, {
+          limit,
+          cursor: query.get('cursor') ?? undefined,
+          auth,
+          signal: controller.signal,
+        })
+        send(res, 200, page)
+        return
+      }
+
       const rev = parseETag(op === 'get' ? req.headers['if-none-match'] : req.headers['if-match'])
       const value = op === 'put' || op === 'patch' ? await readJson(req, server.options.bodyLimit) : undefined
 

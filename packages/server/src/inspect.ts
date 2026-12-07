@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { RecordServer } from './server.ts'
 import type { Session } from './session.ts'
+import { listByPath } from './handlers/list.ts'
 import type { Entry, RecordHandler } from './types.ts'
 
 type Emit = (entry: Entry | null) => void
@@ -78,6 +79,10 @@ export class Inspection {
     server.route(`${prefix}/patterns`, handler(this.#patterns))
     server.route(`${prefix}/sessions`, handler(this.#sessions))
     server.route(`${prefix}/sessions/:id`, {
+      list: (ctx, options) => {
+        const paths = [...server.sessions.keys()].map((id) => `${prefix}/sessions/${encodeURIComponent(id)}`).sort()
+        return listByPath((from, to, limit) => paths.filter((path) => path >= from && path < to).slice(0, limit), ctx.params, options)
+      },
       get: async (ctx) => {
         const session = server.sessions.get(ctx.params.id ?? '')
         return session ? this.#sessionRecord(session).entry() : null

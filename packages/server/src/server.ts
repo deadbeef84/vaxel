@@ -9,6 +9,7 @@ import {
   MethodNotAllowedError,
   NotFoundError,
   UnauthorizedError,
+  type ListPage,
 } from '@records/protocol'
 import { Hub, type Subscriber } from './hub.ts'
 import { createHttpHandler } from './http.ts'
@@ -82,7 +83,8 @@ export class RecordServer {
   /** Connected WebSocket and TCP sessions, by id. */
   readonly sessions = new Map<string, Session>()
 
-  readonly #local = new Set<string>()
+  /** Server-side routes: pattern → handler. */
+  readonly #local = new Map<string, RecordHandler>()
   readonly #remote = new Map<string, RemoteRoute>()
   readonly #closeWebSocket: () => Promise<void>
   readonly #tcp: TcpTransport
@@ -140,7 +142,7 @@ export class RecordServer {
     if (this.#remote.has(pattern)) throw new ConflictError(`${pattern} is handled by a client`)
     const store: RouteStore = { handler }
     this.router.on('GET', pattern, noop, store)
-    this.#local.add(pattern)
+    this.#local.set(pattern, handler)
     this.#inspection?.patternsChanged()
     this.#moveSubscriptions()
     return this
@@ -196,7 +198,7 @@ export class RecordServer {
 
   /** Every registered route pattern, sorted. */
   patterns(): PatternInfo[] {
-    const patterns: PatternInfo[] = [...this.#local].map((pattern) => ({ pattern, handler: 'server' }))
+    const patterns: PatternInfo[] = [...this.#local.keys()].map((pattern) => ({ pattern, handler: 'server' }))
     for (const [pattern, route] of this.#remote) {
       patterns.push({ pattern, handler: 'client', clients: route.providers.map((session) => session.id) })
     }
@@ -328,6 +330,56 @@ export class RecordServer {
     }
   }
 
+  /**
+   * List the paths of the records a route covers. `path` is a route pattern,
+   * optionally with params filled in: `/orgs/acme/users/:id` lists acme's
+   * users of the route `/orgs/:org/users/:id`.
+   */
+  async list(path: string, opts: { limit?: number; cursor?: string; auth: unknown; signal: AbortSignal }): Promise<ListPage> {
+    const { pattern, handler, params } = this.#resolveList(path)
+    const ctx: Context = { op: 'list', path, params, query: {}, rev: undefined, auth: opts.auth, signal: opts.signal }
+    await this.authorize(ctx)
+    if (!handler.list) throw new MethodNotAllowedError(`The handler for ${pattern} can't list its records`)
+    const limit = Math.min(Math.max(Math.trunc(opts.limit ?? DEFAULT_LIST_LIMIT), 1), MAX_LIST_LIMIT)
+    return handler.list(ctx, { pattern, limit, cursor: opts.cursor })
+  }
+
+  /**
+   * The route a list path refers to. A segment equal to the pattern's matches
+   * it (static text, or the same `:param`); a value in place of a `:param`
+   * fixes that param. With several candidates, the one with fewest fixed
+   * params wins: `/users/:id` is the route `/users/:id`, not `/:kind/:id`.
+   */
+  #resolveList(path: string): { pattern: string; handler: RecordHandler; params: Record<string, string> } {
+    const wanted = path.split('?')[0]!.split('/').map(safeDecode)
+    if (!wanted.some(isOpenSegment)) {
+      throw new BadRequestError(`${path} names a single record; leave a param open to list, e.g. /users/:id`)
+    }
+    let best: { pattern: string; handler: RecordHandler; params: Record<string, string>; fixed: number } | undefined
+    for (const [pattern, handler] of this.#routes()) {
+      const segments = pattern.split('/')
+      if (segments.length !== wanted.length) continue
+      const params: Record<string, string> = {}
+      let fixed = 0
+      const matches = segments.every((segment, i) => {
+        const value = wanted[i]!
+        if (segment === value) return true
+        if (!/^:[\w$]+$/.test(segment) || isOpenSegment(value)) return false
+        params[segment.slice(1)] = value
+        fixed++
+        return true
+      })
+      if (matches && (!best || fixed < best.fixed)) best = { pattern, handler, params, fixed }
+    }
+    if (!best) throw new NotFoundError(`No route pattern matches ${path}`)
+    return best
+  }
+
+  *#routes(): Iterable<[string, RecordHandler]> {
+    yield* this.#local
+    yield* this.#remote
+  }
+
   /** Subscribe to a record. Returns the current entry (null if it does not exist). */
   async subscribe(url: string, subscriber: Subscriber, opts: { auth: unknown; signal: AbortSignal }): Promise<{ path: string; entry: Entry | null }> {
     const { handler, ctx } = this.resolve('sub', url, opts)
@@ -379,6 +431,20 @@ export class RecordServer {
       this.http.close((err) => (err ? reject(err) : resolve()))
       this.http.closeAllConnections()
     })
+  }
+}
+
+const DEFAULT_LIST_LIMIT = 100
+const MAX_LIST_LIMIT = 1000
+
+/** A list path segment left open: a `:param` or `*`. */
+const isOpenSegment = (segment: string) => segment.startsWith(':') || segment === '*'
+
+function safeDecode(segment: string): string {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment
   }
 }
 

@@ -1,9 +1,10 @@
 import { EventEmitter } from 'node:events'
 import { ConflictError } from '@records/protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
+import { listByPath } from './list.ts'
 
 export interface MemoryRecordHandlerOptions {
-  /** Storage key for a request. Default: the record path. */
+  /** Storage key for a request. Default: the record path. With another key, the handler can't `list`. */
   key?: (ctx: Context) => string
 }
 
@@ -41,6 +42,13 @@ export class MemoryStore<T = unknown> {
     }
   }
 
+  /** Keys in [from, to), sorted, at most `limit`. */
+  keys(from: string, to: string, limit: number): string[] {
+    const keys: string[] = []
+    for (const key of this.#records.keys()) if (key >= from && key < to) keys.push(key)
+    return keys.sort().slice(0, limit)
+  }
+
   watch(key: string, listener: (entry: Entry<T> | null) => void): () => void {
     this.#events.on(key, listener)
     return () => this.#events.off(key, listener)
@@ -59,7 +67,7 @@ export function memoryRecordHandler<T = unknown>(
   const store = options.store ?? new MemoryStore<T>()
   const key = options.key ?? ((ctx: Context) => ctx.path)
 
-  return {
+  const handler: MemoryRecordHandler<T> = {
     store,
     async get(ctx) {
       return store.get(key(ctx))
@@ -74,4 +82,6 @@ export function memoryRecordHandler<T = unknown>(
       return store.watch(key(ctx), emit)
     },
   }
+  if (!options.key) handler.list = (ctx, list) => listByPath((from, to, limit) => store.keys(from, to, limit), ctx.params, list)
+  return handler
 }

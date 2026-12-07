@@ -34,6 +34,7 @@ describe('mongodbRecordHandler', { skip: mongoUrl ? false : 'MONGODB_URL is not 
     db = mongo.db(`records_test_${randomUUID().replaceAll('-', '')}`)
     docs = db.collection('docs')
     server.route('/docs/:id', mongodbRecordHandler({ collection: docs }))
+    server.route('/many/:id', mongodbRecordHandler({ collection: docs }))
     host = await start(server)
   })
   after(async () => {
@@ -155,6 +156,26 @@ describe('mongodbRecordHandler', { skip: mongoUrl ? false : 'MONGODB_URL is not 
     } finally {
       client.close()
     }
+  })
+
+  test('list pages through a route in sorted order', async () => {
+    const ids = ['Zed', 'alpha', 'beta', 'a%20b', '0', ...Array.from({ length: 120 }, (_, i) => `n${String(i).padStart(3, '0')}`)]
+    await Promise.all(ids.map((id) => fetch(url(`/many/${id}`), { method: 'PUT', body: '{}' })))
+    // Neither a record under a longer path nor a deleted one is listed.
+    await fetch(url('/many/alpha/child'), { method: 'PUT', body: '{}' })
+    await fetch(url('/many/gone'), { method: 'PUT', body: '{}' })
+    await fetch(url('/many/gone'), { method: 'DELETE' })
+
+    const seen: string[] = []
+    let cursor: string | undefined
+    do {
+      const res = await fetch(url(`/many/:id?list&limit=50${cursor ? `&cursor=${cursor}` : ''}`))
+      const page = (await res.json()) as { items: string[]; cursor?: string }
+      seen.push(...page.items)
+      cursor = page.cursor
+    } while (cursor)
+    const expected = ids.map((id) => `/many/${id}`).sort()
+    assert.deepEqual(seen, expected)
   })
 
   describe('batching', () => {

@@ -41,10 +41,12 @@ export function RecordsView({ path, draft }: { path: string | null; draft?: stri
     })
   }, [draft])
 
+  // A path with a param still open is a pattern: list its records. Otherwise open the record.
   const open = (event: FormEvent) => {
     event.preventDefault()
     const target = input.trim()
-    if (target.startsWith('/')) navigate({ view: 'records', path: target })
+    if (!target.startsWith('/')) return
+    navigate(hasParams(target) ? { view: 'records', path: null, draft: target } : { view: 'records', path: target })
   }
 
   const patternList = patterns?.status === 'live' && Array.isArray(patterns.value) ? (patterns.value as PatternInfo[]) : []
@@ -93,13 +95,15 @@ export function RecordsView({ path, draft }: { path: string | null; draft?: stri
             aria-label="Record path"
           />
           <button type="submit" disabled={!input.trim().startsWith('/')}>
-            Open
+            {hasParams(input) ? 'List' : 'Open'}
           </button>
         </form>
         {path ? (
           <RecordPanel key={path} path={path} />
+        ) : draft && hasParams(draft) ? (
+          <ListPanel key={draft} pattern={draft} />
         ) : (
-          <p className="empty">Enter a record path, or pick a pattern and fill in its parameters.</p>
+          <p className="empty">Enter a record path, or a pattern like /users/:id to list its records.</p>
         )}
       </div>
     </div>
@@ -107,7 +111,82 @@ export function RecordsView({ path, draft }: { path: string | null; draft?: stri
 }
 
 function hasParams(pattern: string): boolean {
-  return /:|\*/.test(pattern)
+  return pattern.split('/').some((segment) => segment.startsWith(':') || segment === '*')
+}
+
+const PAGE_SIZE = 50
+
+/** The records a pattern covers, a page at a time. */
+function ListPanel({ pattern }: { pattern: string }) {
+  const connection = useConnection()
+  const [items, setItems] = useState<string[]>([])
+  const [cursor, setCursor] = useState<string | undefined>()
+  const [state, setState] = useState<'loading' | 'done' | 'more' | 'error'>('loading')
+  const [error, setError] = useState<{ code: string; message: string } | null>(null)
+
+  const load = async (from: string | undefined, append: boolean) => {
+    if (!connection) return
+    setState('loading')
+    try {
+      const page = await connection.client.list(pattern, { limit: PAGE_SIZE, cursor: from })
+      setItems((list) => (append ? [...list, ...page.items] : page.items))
+      setCursor(page.cursor)
+      setState(page.cursor ? 'more' : 'done')
+      setError(null)
+    } catch (err) {
+      setError(describeError(err))
+      setState('error')
+    }
+  }
+
+  useEffect(() => {
+    void load(undefined, false)
+    // Each pattern gets its own panel (keyed), so this runs once per pattern.
+  }, [connection])
+
+  return (
+    <section className="panel">
+      <header className="panel-header">
+        <code className="panel-title">{pattern}</code>
+        {state !== 'error' && (
+          <span className="meta">
+            {items.length} {items.length === 1 ? 'record' : 'records'}
+            {state === 'more' && ' so far'}
+          </span>
+        )}
+        <span className="spacer" />
+        <button onClick={() => void load(undefined, false)} disabled={state === 'loading'}>
+          Refresh
+        </button>
+      </header>
+      {error ? (
+        <div className="notice">
+          {error.code === 'method_not_allowed'
+            ? "This route's handler can't list its records."
+            : error.code === 'not_found'
+              ? 'No route matches this pattern.'
+              : `${error.code}: ${error.message}`}
+        </div>
+      ) : items.length === 0 && state !== 'loading' ? (
+        <p className="empty">No records.</p>
+      ) : (
+        <ul className="link-list columns">
+          {items.map((item) => (
+            <li key={item}>
+              <a href={href({ view: 'records', path: item })}>
+                <code>{item}</code>
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+      {state === 'more' && (
+        <button className="load-more" onClick={() => void load(cursor, true)}>
+          Load more
+        </button>
+      )}
+    </section>
+  )
 }
 
 interface Notice {

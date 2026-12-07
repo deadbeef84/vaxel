@@ -1,6 +1,6 @@
-import { RecordError, toRecordError, UnavailableError, type CallOp } from '@records/protocol'
+import { RecordError, toRecordError, UnavailableError, type CallOp, type ListPage } from '@records/protocol'
 import type { Session } from './session.ts'
-import type { Context, Entry, RecordHandler, Unwatch } from './types.ts'
+import type { Context, Entry, ListOptions, RecordHandler, Unwatch } from './types.ts'
 
 /** One watched path, and the provider currently watching it. */
 interface Watch {
@@ -78,15 +78,27 @@ export class RemoteRoute implements RecordHandler {
   }
 
   async get(ctx: Context): Promise<Entry | null> {
-    let result
-    try {
-      result = await this.#call('get', ctx)
-    } catch (err) {
-      // Reads are safe to retry: the provider went away, try another one.
-      if (!(err instanceof UnavailableError) || this.#providers.length === 0) throw err
-      result = await this.#call('get', ctx)
-    }
+    const result = await this.#read('get', ctx)
     return result.rev === null ? null : { value: result.value, rev: result.rev }
+  }
+
+  async list(ctx: Context, options: ListOptions): Promise<ListPage> {
+    const { value } = await this.#read('list', ctx, { limit: options.limit, cursor: options.cursor ?? null })
+    const page = value as { items?: unknown; cursor?: unknown } | null
+    if (!Array.isArray(page?.items) || !page.items.every((item) => typeof item === 'string')) {
+      throw new RecordError('internal', 500, 'Client handler returned an invalid list page')
+    }
+    return typeof page.cursor === 'string' ? { items: page.items, cursor: page.cursor } : { items: page.items }
+  }
+
+  /** Reads are safe to retry: if the provider goes away, try another one. */
+  async #read(op: CallOp, ctx: Context, value?: unknown) {
+    try {
+      return await this.#call(op, ctx, value)
+    } catch (err) {
+      if (!(err instanceof UnavailableError) || this.#providers.length === 0) throw err
+      return this.#call(op, ctx, value)
+    }
   }
 
   async put(ctx: Context, value: unknown): Promise<Entry> {

@@ -22,5 +22,6 @@ export type { Call, CallOp, Change, End, ErrorReply, Message, Reply, Request, Re
 export type * from './types.ts'
 export { bearerAuth, type BearerAuthOptions } from './auth/bearer.ts'
 export { memoryRecordHandler, MemoryStore, type MemoryRecordHandler, type MemoryRecordHandlerOptions } from './handlers/memory.ts'
+export { listByPath, type ScanKeys } from './handlers/list.ts'
 export { sqliteRecordHandler, type SqliteRecordHandlerOptions } from './handlers/sqlite.ts'
 export { couchdbRecordHandler, type CouchdbRecordHandlerOptions } from './handlers/couchdb.ts'

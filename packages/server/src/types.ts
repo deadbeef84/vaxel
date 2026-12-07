@@ -1,10 +1,14 @@
 import type { IncomingHttpHeaders } from 'node:http'
-import type { Entry, RecordError, Rev, Update } from '@records/protocol'
+import type { Entry, ListPage, RecordError, Rev, Update } from '@records/protocol'
 
-export type { Entry, Rev, Update }
+export type { Entry, ListPage, Rev, Update }
 
-/** `register` is a client registering a handler; its context's `path` is the route pattern. */
-export type Op = 'get' | 'put' | 'patch' | 'delete' | 'sub' | 'register'
+/**
+ * `register` is a client registering a handler; its context's `path` is the
+ * route pattern. For `list`, `path` is the list path as the caller wrote it,
+ * e.g. `/orgs/acme/users/:id`, and `params` holds the params it fixed.
+ */
+export type Op = 'get' | 'put' | 'patch' | 'delete' | 'sub' | 'register' | 'list'
 
 export interface Context<A = unknown> {
   op: Op
@@ -41,6 +45,16 @@ export interface AuthenticationHandler<A = unknown> {
 
 export type Unwatch = () => void
 
+/** What `list` is asked for. */
+export interface ListOptions {
+  /** The route pattern being listed, e.g. `/orgs/:org/users/:id`. `ctx.params` holds the params the caller fixed. */
+  pattern: string
+  /** Most paths to return, between 1 and 1000. */
+  limit: number
+  /** Where to continue, as returned with the previous page. */
+  cursor?: string
+}
+
 export interface RecordHandler<T = unknown> {
   /** `null` means the record does not exist. */
   get(ctx: Context): Promise<Entry<T> | null>
@@ -56,4 +70,11 @@ export interface RecordHandler<T = unknown> {
    * subscriber is told and the subscription ends.
    */
   watch?(ctx: Context, emit: (entry: Entry<T> | null) => void, end: (error: RecordError) => void): Unwatch | Promise<Unwatch>
+  /**
+   * Optional. Paths of the records this route covers, sorted, a page at a
+   * time: those matching `options.pattern` with the params in `ctx.params`.
+   * Return a `cursor` when there may be more. Without it, `list` gets
+   * `method_not_allowed`.
+   */
+  list?(ctx: Context, options: ListOptions): Promise<ListPage>
 }

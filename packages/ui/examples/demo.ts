@@ -27,8 +27,10 @@ setInterval(() => void writer.put('/clock/now', { time: new Date().toISOString()
 
 // A client handling a pattern, so the patterns and sessions views have one to show.
 const provider = await WebSocketClient.connect({ url, encoding: 'msgpack' })
+const cities = ['berlin', 'oslo', 'paris', 'tokyo']
 await provider.register('/weather/:city', {
   get: (ctx) => ({ value: { city: ctx.params.city, celsius: 4 + (ctx.params.city?.length ?? 0) }, rev: '1' }),
+  list: () => ({ items: cities.map((city) => `/weather/${city}`) }),
 })
 
 console.log(`Records UI on http://127.0.0.1:${port}/_ui/`)
