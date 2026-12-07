@@ -5,7 +5,7 @@
 import type { EventEmitter } from 'node:events'
 import { parseArgs } from 'node:util'
 import autocannon from 'autocannon'
-import { couchBenchDb, couchTarget, format, printTable, startServer, summarize } from './lib.ts'
+import { couchBenchDb, couchTarget, format, mongoBenchDb, printTable, startServer, summarize } from './lib.ts'
 
 const { values } = parseArgs({
   options: {
@@ -30,6 +30,8 @@ interface Scenario {
   auth?: boolean
   /** Needs COUCHDB_URL. */
   couchdb?: boolean
+  /** Needs MONGODB_URL. */
+  mongodb?: boolean
   options: (host: string, etag: string) => autocannon.Options
 }
 
@@ -101,6 +103,27 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    name: 'GET mongodb',
+    mongodb: true,
+    options: (host) => ({ url: `http://${host}/mongo/1` }),
+  },
+  {
+    name: `GET mongodb, ${KEYS} keys`,
+    mongodb: true,
+    options: (host) => ({
+      url: `http://${host}`,
+      requests: [{ method: 'GET', setupRequest: (req) => ({ ...req, path: `/mongo/${randomKey()}` }) }],
+    }),
+  },
+  {
+    name: `PUT mongodb, ${KEYS} keys`,
+    mongodb: true,
+    options: (host) => ({
+      url: `http://${host}`,
+      requests: [{ method: 'PUT', body: value, setupRequest: (req) => ({ ...req, path: `/mongo/${randomKey()}` }) }],
+    }),
+  },
+  {
     name: `PUT couchdb, ${KEYS} keys`,
     couchdb: true,
     options: (host) => ({
@@ -128,7 +151,11 @@ const rows: Array<Record<string, string>> = []
 
 for (const auth of [false, true]) {
   const selected = scenarios.filter(
-    (s) => Boolean(s.auth) === auth && (!s.couchdb || couchBenchDb) && (!filter || filter.test(s.name)),
+    (s) =>
+      Boolean(s.auth) === auth &&
+      (!s.couchdb || couchBenchDb) &&
+      (!s.mongodb || mongoBenchDb) &&
+      (!filter || filter.test(s.name)),
   )
   if (selected.length === 0) continue
 
@@ -140,10 +167,11 @@ for (const auth of [false, true]) {
       const res = await fetch(`http://${server.host}${path}`, { method: 'PUT', headers, body: value })
       if (path === '/mem/1') etag = res.headers.get('etag') ?? ''
     }
-    if (couchBenchDb) {
-      // Every key exists, so the random-key reads find a document.
+    // Every key exists, so the random-key reads find a document.
+    for (const prefix of [couchBenchDb && '/couch', mongoBenchDb && '/mongo']) {
+      if (!prefix) continue
       await Promise.all(
-        Array.from({ length: KEYS }, (_, i) => fetch(`http://${server.host}/couch/${i}`, { method: 'PUT', headers, body: value })),
+        Array.from({ length: KEYS }, (_, i) => fetch(`http://${server.host}${prefix}/${i}`, { method: 'PUT', headers, body: value })),
       )
     }
 

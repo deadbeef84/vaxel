@@ -4,7 +4,8 @@
   "description": "Real-time record server: path-routed records with pluggable storage and subscriptions over HTTP, WebSocket and TCP",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./mongodb": "./src/handlers/mongodb.ts"
   },
   "engines": {
     "node": ">=24"
@@ -18,7 +19,16 @@
     "find-my-way": "^9.10.2",
     "ws": "^8.23.1"
   },
+  "peerDependencies": {
+    "mongodb": "^7.0.0"
+  },
+  "peerDependenciesMeta": {
+    "mongodb": {
+      "optional": true
+    }
+  },
   "devDependencies": {
-    "@records/client": "0.1.0"
+    "@records/client": "0.1.0",
+    "mongodb": "7.9.0"
   }
 }

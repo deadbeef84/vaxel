@@ -1,7 +1,7 @@
 // Standalone server used by the load benchmarks. Runs in its own process so
 // the load generator doesn't compete with it for the event loop.
 //
-//   node bench/server.ts [--auth] [--port 0] [--couchdb <database url>]
+//   node bench/server.ts [--auth] [--port 0] [--couchdb <database url>] [--mongodb <url> --mongodb-db <name>]
 //
 // Prints `{"port":<n>,"tcpPort":<n>}` on stdout once listening.
 
@@ -11,6 +11,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
 import { bearerAuth, couchdbRecordHandler, createServer, memoryRecordHandler, sqliteRecordHandler } from '@records/server'
+import { MongoClient } from 'mongodb'
+import { mongodbRecordHandler } from '@records/server/mongodb'
 import { couchFetch } from './lib.ts'
 
 const { values } = parseArgs({
@@ -18,6 +20,8 @@ const { values } = parseArgs({
     auth: { type: 'boolean', default: false },
     port: { type: 'string', default: '0' },
     couchdb: { type: 'string' },
+    mongodb: { type: 'string' },
+    'mongodb-db': { type: 'string', default: 'records_bench' },
   },
 })
 
@@ -33,6 +37,8 @@ const server = createServer({
 server.route('/mem/:id', memoryRecordHandler())
 server.route('/sql/:id', sqliteRecordHandler({ db, table: 'records' }))
 if (values.couchdb) server.route('/couch/:id', couchdbRecordHandler({ url: values.couchdb }))
+const mongo = values.mongodb ? await MongoClient.connect(values.mongodb) : undefined
+if (mongo) server.route('/mongo/:id', mongodbRecordHandler({ collection: mongo.db(values['mongodb-db']).collection('records') }))
 
 const { port } = await server.listen(Number(values.port), '127.0.0.1')
 const { port: tcpPort } = await server.listenTcp(0, '127.0.0.1')
@@ -43,6 +49,10 @@ const shutdown = async () => {
   db.close()
   rmSync(dir, { recursive: true, force: true })
   if (values.couchdb) await couchFetch(values.couchdb, { method: 'DELETE' }).catch(() => {})
+  if (mongo) {
+    await mongo.db(values['mongodb-db']).dropDatabase().catch(() => {})
+    await mongo.close()
+  }
   process.exit(0)
 }
 process.on('SIGTERM', shutdown)

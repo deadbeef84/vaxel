@@ -7,8 +7,9 @@
 // - fan-out: one writer, N subscribers each on its own connection. Measures
 //   write-to-delivery latency at a fixed write rate, and delivery throughput
 //   when the writer goes as fast as it can.
-// - couchdb feed (with COUCHDB_URL): writes made directly in CouchDB, and how
-//   long they take to reach subscribers through the _changes feed.
+// - database feeds (with COUCHDB_URL / MONGODB_URL): writes made directly in
+//   the database, and how long they take to reach subscribers through the
+//   handler's watch (CouchDB's _changes feed, a MongoDB change stream).
 //
 //   node bench/realtime.ts [--transport ws,ws-msgpack,tcp] [--duration 5] [--connections 50] [--depth 10]
 //                          [--subscribers 1,100,1000] [--rate 100] [--filter <regex>]
@@ -17,6 +18,7 @@ import { once } from 'node:events'
 import { performance } from 'node:perf_hooks'
 import type { Duplex } from 'node:stream'
 import { parseArgs } from 'node:util'
+import { MongoClient, type Collection } from 'mongodb'
 import { WebSocket } from 'ws'
 import { TcpClient } from '@records/client'
 import { decode, encode, fromWire, OP_CODES, WS_SUBPROTOCOL, type RequestOp } from '@records/protocol'
@@ -25,6 +27,7 @@ import {
   couchBenchDb,
   couchFetch,
   format,
+  mongoBenchDb,
   ownCpuTime,
   printTable,
   startProvider,
@@ -190,6 +193,8 @@ interface RequestScenario {
   name: string
   /** Needs COUCHDB_URL. */
   couchdb?: boolean
+  /** Needs MONGODB_URL. */
+  mongodb?: boolean
   op: (client: BenchClient) => Promise<boolean>
 }
 
@@ -206,6 +211,17 @@ const requestScenarios: RequestScenario[] = [
     name: `get couchdb, ${KEYS} keys`,
     couchdb: true,
     op: async (c) => (await c.request({ op: 'get', path: `/couch/${randomKey()}` })).ok,
+  },
+  { name: 'get mongodb', mongodb: true, op: async (c) => (await c.request({ op: 'get', path: '/mongo/1' })).ok },
+  {
+    name: `get mongodb, ${KEYS} keys`,
+    mongodb: true,
+    op: async (c) => (await c.request({ op: 'get', path: `/mongo/${randomKey()}` })).ok,
+  },
+  {
+    name: `put mongodb, ${KEYS} keys`,
+    mongodb: true,
+    op: async (c) => (await c.request({ op: 'put', path: `/mongo/${randomKey()}`, value })).ok,
   },
   {
     name: `put couchdb, ${KEYS} keys`,
@@ -242,12 +258,14 @@ async function runRequests(server: ServerProcess, transport: Transport): Promise
     memRev = (await clients[0]!.request({ op: 'put', path: '/mem/1', value })).rev!
     await clients[0]!.request({ op: 'put', path: '/sql/1', value })
     await clients[0]!.request({ op: 'put', path: '/remote/1', value })
-    if (couchBenchDb) {
-      // Every key exists, so the random-key reads find a document.
-      await Promise.all(Array.from({ length: KEYS }, (_, i) => clients[i % clients.length]!.request({ op: 'put', path: `/couch/${i}`, value })))
+    // Every key exists, so the random-key reads find a document.
+    for (const prefix of [couchBenchDb && '/couch', mongoBenchDb && '/mongo']) {
+      if (!prefix) continue
+      await Promise.all(Array.from({ length: KEYS }, (_, i) => clients[i % clients.length]!.request({ op: 'put', path: `${prefix}/${i}`, value })))
     }
 
-    for (const scenario of requestScenarios.filter((s) => selected(s.name) && (!s.couchdb || couchBenchDb))) {
+    const available = (s: RequestScenario) => (!s.couchdb || couchBenchDb) && (!s.mongodb || mongoBenchDb)
+    for (const scenario of requestScenarios.filter((s) => selected(s.name) && available(s))) {
       process.stderr.write(`running ${transport} ${scenario.name}…\n`)
       const latencies: number[] = []
       let failed = 0
@@ -354,22 +372,63 @@ async function runFanOut(server: ServerProcess, transport: Transport, subscriber
   }
 }
 
-// --- couchdb feed -----------------------------------------------------------
+// --- database feeds ---------------------------------------------------------
+
+/** Writes one record directly in a database, as another application would. */
+interface DirectStore {
+  name: string
+  /** Route prefix the bench server serves this database at. */
+  prefix: string
+  /** Create the record at `path`; resolves with a function that rewrites it. */
+  open(path: string): Promise<(value: Record<string, unknown>) => Promise<void>>
+}
+
+const couchStore: DirectStore = {
+  name: 'couchdb',
+  prefix: '/couch',
+  async open(path) {
+    const docUrl = `${couchBenchDb}/${encodeURIComponent(path)}`
+    let rev = ((await (await couchFetch(docUrl, { method: 'PUT', body: { t: 0 } })).json()) as { rev: string }).rev
+    return async (value) => {
+      const res = await couchFetch(docUrl, { method: 'PUT', body: { ...value, _rev: rev } })
+      rev = ((await res.json()) as { rev: string }).rev
+    }
+  },
+}
+
+let mongo: MongoClient | undefined
+const mongoStore: DirectStore = {
+  name: 'mongodb',
+  prefix: '/mongo',
+  async open(path) {
+    mongo ??= await MongoClient.connect(mongoBenchDb!.url)
+    const records: Collection<any> = mongo.db(mongoBenchDb!.name).collection('records')
+    let seq = 0
+    await records.replaceOne({ _id: path }, { t: 0, _rev: String(seq) }, { upsert: true })
+    return async (value) => {
+      await records.replaceOne({ _id: path }, { ...value, _rev: String(++seq) })
+    }
+  },
+}
 
 /**
- * Write directly to CouchDB at `writeRate`, as another application would, and
- * measure how long each change takes to reach subscribers via the handler's
- * _changes feed.
+ * Write directly to the database at `writeRate` and measure how long each
+ * change takes to reach subscribers via the handler's watch.
  */
-async function runCouchFeed(server: ServerProcess, transport: Transport, subscribers: number, writeRate: number): Promise<Row> {
-  const path = `/couch/feed-${transport}-${subscribers}`
-  const docUrl = `${couchBenchDb}/${encodeURIComponent(path)}`
+async function runFeed(
+  server: ServerProcess,
+  transport: Transport,
+  store: DirectStore,
+  subscribers: number,
+  writeRate: number,
+): Promise<Row> {
+  const path = `${store.prefix}/feed-${transport}-${subscribers}`
   const clients = await connectAll(server, transport, subscribers)
 
   const latencies: number[] = []
   let writes = 0
   try {
-    let rev = (await (await couchFetch(docUrl, { method: 'PUT', body: { t: 0 } })).json() as { rev: string }).rev
+    const write = await store.open(path)
     await Promise.all(clients.map((c) => c.request({ op: 'sub', path })))
     for (const client of clients) {
       client.onUpdate = (msg) => {
@@ -383,8 +442,7 @@ async function runCouchFeed(server: ServerProcess, transport: Transport, subscri
     const deadline = started + duration
     while (performance.now() < deadline) {
       const next = started + (writes + 1) * interval
-      const res = await couchFetch(docUrl, { method: 'PUT', body: { _rev: rev, t: performance.now(), seq: writes } })
-      rev = ((await res.json()) as { rev: string }).rev
+      await write({ t: performance.now(), seq: writes })
       writes++
       await new Promise((resolve) => setTimeout(resolve, Math.max(0, next - performance.now())))
     }
@@ -398,7 +456,7 @@ async function runCouchFeed(server: ServerProcess, transport: Transport, subscri
     const latency = summarize(latencies)
     return {
       transport,
-      name: `${subscribers} subscribers, ${writeRate} direct writes/s`,
+      name: `${store.name}, ${subscribers} subscribers, ${writeRate} direct writes/s`,
       opsPerSec: latencies.length / ((performance.now() - started) / 1000),
       cells: {
         'writes/s': format.int(writes / (duration / 1000)),
@@ -461,20 +519,22 @@ try {
         }
       }
     }
-    if (couchBenchDb && selected('couchdb feed')) {
+    const stores = [couchBenchDb && couchStore, mongoBenchDb && mongoStore].filter((s): s is DirectStore => Boolean(s))
+    for (const store of stores.filter((s) => selected(`${s.name} feed`))) {
       for (const subscribers of subscriberCounts) {
-        process.stderr.write(`running ${transport} couchdb feed to ${subscribers} subscribers…\n`)
-        feedRows.push(await runCouchFeed(server, transport, subscribers, rate))
+        process.stderr.write(`running ${transport} ${store.name} feed to ${subscribers} subscribers…\n`)
+        feedRows.push(await runFeed(server, transport, store, subscribers, rate))
       }
     }
   }
 
   print(`Requests — ${connections} connections × ${depth} in flight, ${duration / 1000}s each`, requestRows)
   print(`Fan-out — one writer, one connection per subscriber, ${duration / 1000}s each`, fanOutRows)
-  if (feedRows.length > 0) print(`CouchDB feed — writes made directly in CouchDB, ${duration / 1000}s each`, feedRows)
+  if (feedRows.length > 0) print(`Database feeds — writes made directly in the database, ${duration / 1000}s each`, feedRows)
   compare('Requests by transport', requestRows, 'ops/s')
   compare('Fan-out by transport', fanOutRows, 'deliveries/s')
 } finally {
+  await mongo?.close()
   await provider.close()
   await server.close()
 }

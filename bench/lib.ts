@@ -69,6 +69,12 @@ export const couchBenchDb = process.env.COUCHDB_URL
   ? `${process.env.COUCHDB_URL.replace(/\/+$/, '')}/records_bench_${process.pid}`
   : undefined
 
+/**
+ * MongoDB database for the MongoDB scenarios, which run only when MONGODB_URL
+ * (a replica set) is set. The server process drops it when it exits.
+ */
+export const mongoBenchDb = process.env.MONGODB_URL ? { url: process.env.MONGODB_URL, name: `records_bench_${process.pid}` } : undefined
+
 /** A CouchDB URL without its credentials (fetch() refuses those), plus them as a basic auth header. */
 export function couchTarget(url: string): { url: string; headers: Record<string, string> } {
   const target = new URL(url)
@@ -90,6 +96,7 @@ export function couchFetch(url: string, init: { method?: string; body?: unknown 
 /** Start `bench/server.ts` in a child process and wait until it listens. */
 export async function startServer(args: string[] = []): Promise<ServerProcess> {
   if (couchBenchDb) args = [...args, '--couchdb', couchBenchDb]
+  if (mongoBenchDb) args = [...args, '--mongodb', mongoBenchDb.url, '--mongodb-db', mongoBenchDb.name]
   const child = await spawnScript<{ port: number; tcpPort: number }>('./server.ts', args)
   return { ...child, host: `127.0.0.1:${child.ready.port}`, tcpPort: child.ready.tcpPort }
 }
