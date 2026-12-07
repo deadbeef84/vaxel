@@ -72,6 +72,13 @@ Built-in handlers:
 
 - `memoryRecordHandler({ key?, store? })`: in-process `Map`. Pass the same `MemoryStore` to several handlers or servers and they see each other's writes through `watch`.
 - `sqliteRecordHandler({ db, table?, key? })`: a `node:sqlite` table holding JSON text, with UUID revs and conditional updates. No `watch`. Use it as the reference when writing other adapters.
+- `couchdbRecordHandler({ url, id?, create?, headers?, fetch? })`: CouchDB documents over its HTTP API, with no extra dependencies.
+  - **Values:** the value is the document body without `_id`, `_rev` and other `_` fields, so values must be JSON objects (others get `bad_request`).
+  - **Revs:** the rev is the document's `_rev`, so conditional writes map onto CouchDB's own conflict detection.
+  - **Writes without a rev** read the current `_rev` first, and retry if another writer gets in between.
+  - **Watch:** follows the database's `_changes` feed, so subscribers also see changes made by other CouchDB clients and by replication. One feed per handler runs while anything is watched, and it reconnects from its last sequence number if the connection drops.
+  - **Setup:** credentials in `url` are sent as basic auth, and the database is created on first use unless `create: false`.
+  - **Tests:** they run against `COUCHDB_URL` (e.g. `http://admin:secret@127.0.0.1:5984`) and are skipped without it.
 
 ### Overlapping routes
 
