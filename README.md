@@ -72,7 +72,7 @@ Built-in handlers:
 
 - `memoryRecordHandler({ key?, store? })`: in-process `Map`. Pass the same `MemoryStore` to several handlers or servers and they see each other's writes through `watch`.
 - `sqliteRecordHandler({ db, table?, key? })`: a `node:sqlite` table holding JSON text, with UUID revs and conditional updates. No `watch`. Use it as the reference when writing other adapters.
-- `couchdbRecordHandler({ url, id?, create?, headers?, fetch? })`: CouchDB documents over its HTTP API, with no extra dependencies.
+- `couchdbRecordHandler({ url, id?, create?, headers?, agent? })`: CouchDB documents over its HTTP API, with no extra dependencies. Requests go through `node:http` with a keep-alive `agent` (pass your own to tune the pool), which costs about half the CPU per request of `fetch`.
   - **Values:** the value is the document body without `_id`, `_rev` and other `_` fields, so values must be JSON objects (others get `bad_request`).
   - **Revs:** the rev is the document's `_rev`, so conditional writes map onto CouchDB's own conflict detection.
   - **Writes without a rev** read the current `_rev` first, and retry if another writer gets in between.
@@ -272,7 +272,12 @@ npm run bench:realtime # WebSocket (JSON, msgpack) vs TCP: requests and subscrip
 | `bench/http.ts` | GET (200, 304, with bearer auth), PUT and PATCH against the memory and sqlite handlers. |
 | `bench/realtime.ts` | Runs every scenario over JSON WebSocket (`ws`), binary WebSocket (`ws-msgpack`) and TCP (`tcp`), then prints a side-by-side comparison. **Requests**: get/put/sub+unsub ops/s with several requests in flight per connection, including get and put via a client handler served by [`bench/provider.ts`](bench/provider.ts) in its own process (its CPU is the `handler cpu` column). **Fan-out**: one writer and N subscribers, each on its own connection. It measures write-to-delivery latency at a fixed write rate, and delivery throughput with the writer at full speed. |
 
-The load benchmarks start [`bench/server.ts`](bench/server.ts) in a child process, with a memory route at `/mem/:id` and a sqlite route (WAL, file in a temp directory) at `/sql/:id`. That way the load generator and the server don't share an event loop. Latencies are recorded per request with sub-millisecond resolution. autocannon's own histogram only has whole milliseconds and skips 304s.
+The load benchmarks start [`bench/server.ts`](bench/server.ts) in a child process, with a memory route at `/mem/:id` and a sqlite route (WAL, file in a temp directory) at `/sql/:id`. That way the load generator and the server don't share an event loop.
+
+With `COUCHDB_URL` set (e.g. `http://admin:password@127.0.0.1:5984`), the server also routes `/couch/:id` to a throwaway `records_bench_<pid>` database, dropped on exit, and CouchDB scenarios run as well:
+
+- `bench/http.ts`: GET and PUT through the server, plus GET straight from CouchDB as a baseline.
+- `bench/realtime.ts`: get and put over each transport, and a **CouchDB feed** table. Its writes are made directly in CouchDB at `--rate`, and it measures how long they take to reach subscribers through the `_changes` feed. Latencies are recorded per request with sub-millisecond resolution. autocannon's own histogram only has whole milliseconds and skips 304s.
 
 Options (all optional):
 
