@@ -255,6 +255,31 @@ await client.register('/foo/:bar', createRxJSHandler((ctx) => rxjs.of(ctx.params
 
 On the wire, a registered client receives `{ "type": "call", "id", "op", "pattern", "path", "params", "query", "rev", "value" }` (op is get/put/patch/delete/watch, or unwatch with `id: null` and no answer). It answers with `{ "type": "result", "id", "ok": true, "value", "rev" }` or `{ "type": "result", "id", "ok": false, "error": { "code", "message" } }`, and reports watched changes with `{ "type": "change", "path", "value", "rev" }`.
 
+## Inspecting the server
+
+`createServer({ inspect: true })` adds read-only records that describe the server. You can read and subscribe to them like any record, over any transport.
+
+| Path | Value |
+|---|---|
+| `/_server/patterns` | Every route pattern, sorted: `{ pattern, handler: 'server' \| 'client', clients? }`, where `clients` lists the ids of the sessions serving a client pattern. |
+| `/_server/sessions` | Every WebSocket and TCP session: `{ id, transport, encoding, remoteAddress, connectedAt, auth, patterns, subscriptions }`, with `subscriptions` as a count. |
+| `/_server/sessions/:id` | One session, with `subscriptions` as the sorted list of paths. It becomes `null` when the session disconnects. |
+
+```ts
+const server = createServer({
+  inspect: true, // or { prefix: '/admin' }
+  auth: bearerAuth({
+    verify,
+    authorize: (ctx) => !ctx.path.startsWith('/_server') || ctx.auth.admin,
+  }),
+})
+```
+
+- **Off by default:** the records show remote addresses and identities (`auth` is whatever the `AuthenticationHandler` returned).
+- **Protected like any record:** `authorize` applies to them, and writes get `method_not_allowed`.
+- **Cheap:** values are only computed when read or watched. Subscribers get at most one update per event loop turn however often things change, so a busy server doesn't rebuild them for every subscribe.
+- **Also in code:** `server.sessions` (a `Map` of id to session) and `server.patterns()` give the same information.
+
 ## Clients
 
 `@records/client` has two clients with the same API: `get`, `put`, `patch`, `delete`, `sub`, `unsub` and the general `request(op, path, { rev, value })`. Each returns the reply (`{ value, rev, unchanged?, path? }`) or rejects with a `RequestError` whose `code` is the protocol error code. Requests are pipelined and matched by id. `on('update', …)` receives subscription updates, `on('end', …)` subscriptions that ended, and `on('close', …)` connection loss, which also rejects pending requests. `register(pattern, handler)` and `unregister(pattern)` make the client a [client handler](#client-handlers).

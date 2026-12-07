@@ -53,7 +53,8 @@ function handleSocket(server: RecordServer, socket: net.Socket): void {
   const send = (message: Message) => writeFrame(encodeMessageFrame(message))
 
   // Without an auth handler the connection is usable immediately (an AUTH frame is still accepted).
-  let session: Session | null = server.auth ? null : new Session(server, undefined, send)
+  const info = { transport: 'tcp', encoding: 'msgpack', remoteAddress: socket.remoteAddress } as const
+  let session: Session | null = server.auth ? null : new Session(server, undefined, send, info)
   let queued: unknown[][] | null = null // frames received while AUTH is in flight
 
   const fail = (id: unknown, err: unknown) => {
@@ -75,7 +76,7 @@ function handleSocket(server: RecordServer, socket: net.Socket): void {
         url: '',
         remoteAddress: socket.remoteAddress,
       })
-      session = new Session(server, auth, send)
+      session = new Session(server, auth, send, info)
     } catch (err) {
       return fail(id, err)
     }

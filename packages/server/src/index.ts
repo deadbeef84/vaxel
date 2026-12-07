@@ -1,4 +1,5 @@
-export { createServer, RecordServer, type ServerOptions, type ExecuteOptions, type ExecuteResult } from './server.ts'
+export { createServer, RecordServer, type ServerOptions, type ExecuteOptions, type ExecuteResult, type PatternInfo } from './server.ts'
+export type { Session, SessionInfo } from './session.ts'
 export { Hub, type Subscriber } from './hub.ts'
 export { normalizePath } from './path.ts'
 export { deriveContext, RequestContext } from './context.ts'

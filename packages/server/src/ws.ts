@@ -120,7 +120,11 @@ function handleConnection(server: RecordServer, ws: WebSocket, socket: Duplex, a
     batch()
     ws.send(codec.encode(message), codec.sendOptions)
   }
-  const session = new Session(server, auth, send)
+  const session = new Session(server, auth, send, {
+    transport: 'ws',
+    encoding: codec === msgpackCodec ? 'msgpack' : 'json',
+    remoteAddress: (socket as { remoteAddress?: string }).remoteAddress,
+  })
 
   ws.on('message', (data, isBinary) => {
     let request: unknown

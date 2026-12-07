@@ -12,6 +12,7 @@ import {
 } from '@records/protocol'
 import { Hub, type Subscriber } from './hub.ts'
 import { createHttpHandler } from './http.ts'
+import { Inspection } from './inspect.ts'
 import { RemoteRoute } from './remote.ts'
 import type { Session } from './session.ts'
 import { normalizePath } from './path.ts'
@@ -28,6 +29,22 @@ export interface ServerOptions {
   bodyLimit?: number
   /** How long to wait for a client handler's answer, in ms. Default 10 s. */
   callTimeout?: number
+  /**
+   * Serve read-only records describing the server: `/_server/patterns`,
+   * `/_server/sessions` and `/_server/sessions/:id` (or under `prefix`). They
+   * show remote addresses and identities, so they are off by default, and
+   * `authorize` applies to them like to any record.
+   */
+  inspect?: boolean | { prefix?: string }
+}
+
+/** A registered route pattern. */
+export interface PatternInfo {
+  pattern: string
+  /** Served by a server-side RecordHandler, or by connected clients. */
+  handler: 'server' | 'client'
+  /** For client patterns: the ids of the sessions serving it. */
+  clients?: string[]
 }
 
 /** Operations `execute()` runs. */
@@ -61,12 +78,16 @@ export class RecordServer {
   readonly hub = new Hub()
   readonly http: http.Server
   readonly auth?: AuthenticationHandler<any>
-  readonly options: Required<Omit<ServerOptions, 'auth'>>
+  readonly options: Required<Omit<ServerOptions, 'auth' | 'inspect'>>
+  /** Connected WebSocket and TCP sessions, by id. */
+  readonly sessions = new Map<string, Session>()
 
   readonly #local = new Set<string>()
   readonly #remote = new Map<string, RemoteRoute>()
   readonly #closeWebSocket: () => Promise<void>
   readonly #tcp: TcpTransport
+  readonly #inspection: Inspection | undefined
+  #lastSessionId = 0
 
   constructor(options: ServerOptions = {}) {
     this.auth = options.auth
@@ -78,6 +99,10 @@ export class RecordServer {
     this.http = http.createServer(createHttpHandler(this))
     this.#closeWebSocket = attachWebSocket(this)
     this.#tcp = createTcpTransport(this)
+    if (options.inspect) {
+      const prefix = (typeof options.inspect === 'object' && options.inspect.prefix) || '/_server'
+      this.#inspection = new Inspection(this, prefix.replace(/\/+$/, ''))
+    }
   }
 
   /** Register a record handler for a find-my-way route pattern, e.g. `/users/:id`. */
@@ -86,6 +111,7 @@ export class RecordServer {
     const store: RouteStore = { handler }
     this.router.on('GET', pattern, noop, store)
     this.#local.add(pattern)
+    this.#inspection?.patternsChanged()
     this.#moveSubscriptions()
     return this
   }
@@ -108,10 +134,12 @@ export class RecordServer {
       }
       this.#remote.set(pattern, route)
       route.add(session)
+      this.#providersChanged(session)
       this.#moveSubscriptions()
       return
     }
     route.add(session)
+    this.#providersChanged(session)
   }
 
   /**
@@ -128,6 +156,47 @@ export class RecordServer {
       this.#moveSubscriptions(route)
     }
     route.remove(session)
+    this.#providersChanged(session)
+  }
+
+  #providersChanged(session: Session): void {
+    this.#inspection?.patternsChanged()
+    this.#inspection?.sessionChanged(session)
+  }
+
+  /** Every registered route pattern, sorted. */
+  patterns(): PatternInfo[] {
+    const patterns: PatternInfo[] = [...this.#local].map((pattern) => ({ pattern, handler: 'server' }))
+    for (const [pattern, route] of this.#remote) {
+      patterns.push({ pattern, handler: 'client', clients: route.providers.map((session) => session.id) })
+    }
+    return patterns.sort((a, b) => (a.pattern < b.pattern ? -1 : a.pattern > b.pattern ? 1 : 0))
+  }
+
+  /** The patterns `session` handles as a client handler, sorted. */
+  patternsOf(session: Session): string[] {
+    const patterns: string[] = []
+    for (const [pattern, route] of this.#remote) if (route.has(session)) patterns.push(pattern)
+    return patterns.sort()
+  }
+
+  /** Track a new session; returns its id. Called by the Session constructor. */
+  addSession(session: Session): string {
+    const id = String(++this.#lastSessionId)
+    this.sessions.set(id, session)
+    this.#inspection?.sessionChanged(session)
+    return id
+  }
+
+  removeSession(session: Session): void {
+    if (this.sessions.get(session.id) !== session) return
+    this.sessions.delete(session.id)
+    this.#inspection?.sessionChanged(session)
+  }
+
+  /** A session's subscriptions changed. */
+  sessionChanged(session: Session): void {
+    this.#inspection?.sessionChanged(session)
   }
 
   /** A client disconnected: remove it from every pattern it handled. */

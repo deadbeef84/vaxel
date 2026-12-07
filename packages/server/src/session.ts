@@ -41,6 +41,13 @@ export interface CallResult {
 
 type CallMessage = Omit<Call, 'type' | 'id'>
 
+/** How a session is connected. */
+export interface SessionInfo {
+  transport: 'ws' | 'tcp'
+  encoding: 'json' | 'msgpack'
+  remoteAddress?: string
+}
+
 interface PendingCall {
   resolve: (result: CallResult) => void
   reject: (error: Error) => void
@@ -53,6 +60,12 @@ interface PendingCall {
  * when the client registered handlers, carries calls to it and its answers back.
  */
 export class Session {
+  /** Unique within the server, never reused. */
+  readonly id: string
+  readonly transport: SessionInfo['transport']
+  readonly encoding: SessionInfo['encoding']
+  readonly remoteAddress: string | undefined
+  readonly connectedAt = new Date()
   readonly #server: RecordServer
   readonly #auth: unknown
   readonly #send: (message: Message) => void
@@ -64,17 +77,35 @@ export class Session {
   /** Paths this client handler watches, to the emit function of their topic. */
   readonly #watches = new Map<string, (entry: Entry | null) => void>()
 
-  constructor(server: RecordServer, auth: unknown, send: (message: Message) => void) {
+  constructor(server: RecordServer, auth: unknown, send: (message: Message) => void, info: SessionInfo) {
     this.#server = server
     this.#auth = auth
     this.#send = send
+    this.transport = info.transport
+    this.encoding = info.encoding
+    this.remoteAddress = info.remoteAddress
     this.#subscriber = {
       send,
       end: (path, error) => {
-        this.#subscriptions.delete(path)
+        this.#unsubscribed(path)
         send({ type: 'end', path, error: { code: error.code, message: error.message } })
       },
     }
+    this.id = server.addSession(this)
+  }
+
+  /** Identity from the AuthenticationHandler (undefined if none is configured). */
+  get auth(): unknown {
+    return this.#auth
+  }
+
+  /** Paths this session is subscribed to. */
+  get subscriptions(): ReadonlySet<string> {
+    return this.#subscriptions
+  }
+
+  #unsubscribed(path: string): void {
+    if (this.#subscriptions.delete(path)) this.#server.sessionChanged(this)
   }
 
   /** Validate and run one decoded client message; replies (or errors) go to `send`. */
@@ -136,6 +167,7 @@ export class Session {
     this.#calls.clear()
     this.#server.dropProvider(this)
     this.#watches.clear()
+    this.#server.removeSession(this)
   }
 
   #onResult(msg: Record<string, unknown>): void {
@@ -179,14 +211,17 @@ export class Session {
           server.hub.unsubscribe(path, this.#subscriber)
           return undefined
         }
-        this.#subscriptions.add(path)
+        if (!this.#subscriptions.has(path)) {
+          this.#subscriptions.add(path)
+          server.sessionChanged(this)
+        }
         if (entry && rev !== undefined && entry.rev === rev) return { id, ok: true, path, unchanged: true, rev }
         return { id, ok: true, path, value: entry?.value ?? null, rev: entry?.rev ?? null }
       }
       case 'unsub': {
         const path = normalizePath(msg.path)
         server.unsubscribe(path, this.#subscriber)
-        this.#subscriptions.delete(path)
+        this.#unsubscribed(path)
         return { id, ok: true, path }
       }
       case 'register': {

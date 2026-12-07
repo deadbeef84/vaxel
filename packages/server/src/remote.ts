@@ -33,6 +33,11 @@ export class RemoteRoute implements RecordHandler {
     return this.#providers.length
   }
 
+  /** The sessions serving this pattern, in round-robin order. */
+  get providers(): readonly Session[] {
+    return this.#providers
+  }
+
   has(session: Session): boolean {
     return this.#providers.includes(session)
   }
