@@ -65,6 +65,7 @@ function send(res: ServerResponse, status: number, body?: unknown, headers: Reco
 
 export function createHttpHandler(server: RecordServer) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (server.serveMounted(req, res)) return
     const controller = new AbortController()
     res.on('close', () => {
       if (!res.writableFinished) controller.abort()

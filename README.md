@@ -20,15 +20,16 @@ await client.sub('/users/1')
 
 ## Packages
 
-An npm workspace with three packages:
+An npm workspace with four packages:
 
 | Package | Contents |
 |---|---|
 | [`@records/server`](packages/server) | `createServer`, record and authentication handlers, the HTTP, WebSocket and TCP transports, the subscription hub. Node only. |
 | [`@records/client`](packages/client) | `WebSocketClient` (JSON or MessagePack, standard WebSocket API, so browsers and Node) and `TcpClient` (Node). `@records/client/ws` is the browser-safe entry point without the TCP client. |
 | [`@records/protocol`](packages/protocol) | What both sides share: message types, error classes and codes, the MessagePack encoding and TCP framing. |
+| [`@records/ui`](packages/ui) | A [web UI](#web-ui) (React, built with Vite) for browsing and editing records and watching patterns and sessions, mountable on the server or standalone. |
 
-The packages are TypeScript source, run directly by Node's type stripping, with no build step. Benchmarks live in [`bench/`](bench) at the root.
+The packages are TypeScript source, run directly by Node's type stripping, with no build step (except the web UI's browser app). Benchmarks live in [`bench/`](bench) at the root.
 
 Requires Node 24+ (native TypeScript, `node:sqlite`). Routing uses [`find-my-way`](https://github.com/delvedor/find-my-way); the WebSocket transport uses [`ws`](https://github.com/websockets/ws); the TCP protocol encodes with [`msgpackr`](https://github.com/kriszyp/msgpackr).
 
@@ -37,6 +38,7 @@ npm install          # links the workspace packages
 npm test             # every package's tests
 npm run typecheck    # tsc --noEmit over all packages and bench/
 npm run example      # packages/server/examples/basic.ts on :3000
+npm run build:ui     # build the web UI's browser app
 ```
 
 ## Records and revs
@@ -279,6 +281,34 @@ const server = createServer({
 - **Protected like any record:** `authorize` applies to them, and writes get `method_not_allowed`.
 - **Cheap:** values are only computed when read or watched. Subscribers get at most one update per event loop turn however often things change, so a busy server doesn't rebuild them for every subscribe.
 - **Also in code:** `server.sessions` (a `Map` of id to session) and `server.patterns()` give the same information.
+
+## Web UI
+
+`@records/ui` is a browser app for looking at a running server:
+
+- **Records:** open any path and watch its value live, with its rev and recent changes. You can edit it as JSON, create it or delete it. A save sends the rev you started from, so if someone else changed the record meanwhile you get a conflict, with the option to overwrite. Pick a pattern from the list and the UI selects its first `:param` for you to type over.
+- **Patterns** and **Sessions:** the [inspection records](#inspecting-the-server), live. A session's page lists its subscriptions, linked to the records.
+
+It talks to the server over the WebSocket with `@records/client`, with an optional bearer token and either encoding. Build it once with `npm run build:ui`, then serve it in one of two ways.
+
+**From the record server**, at `/_ui/`. `server.mount(prefix, listener)` hands that prefix to the UI instead of the records:
+
+```ts
+import { mountUi } from '@records/ui'
+
+const server = createServer({ inspect: true })
+mountUi(server) // http://localhost:3000/_ui/
+```
+
+**On its own**, pointed at any server:
+
+```bash
+node packages/ui/src/cli.ts --server ws://localhost:3000/ws --port 4000
+```
+
+To work on it, `npm run demo -w @records/ui` starts a server with sample records, a ticking clock and a client handler, with the UI at `http://localhost:3000/_ui/`. `npm run dev -w @records/ui` runs Vite's dev server against `RECORDS_WS_URL`.
+
+The UI remembers the server address and encoding in `localStorage`, and the token only in `sessionStorage`, for the tab's lifetime.
 
 ## Clients
 

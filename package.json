@@ -6,19 +6,21 @@
   "workspaces": [
     "packages/protocol",
     "packages/server",
-    "packages/client"
+    "packages/client",
+    "packages/ui"
   ],
   "engines": {
     "node": ">=24"
   },
   "scripts": {
     "test": "npm test --workspaces",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p packages/ui/app",
     "example": "npm run example -w @records/server",
     "bench": "node bench/micro.ts && node bench/http.ts && node bench/realtime.ts",
     "bench:micro": "node bench/micro.ts",
     "bench:http": "node bench/http.ts",
-    "bench:realtime": "node bench/realtime.ts"
+    "bench:realtime": "node bench/realtime.ts",
+    "build:ui": "npm run build -w @records/ui"
   },
   "devDependencies": {
     "@types/autocannon": "^7.12.7",

@@ -1,4 +1,4 @@
-import http from 'node:http'
+import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import FindMyWay from 'find-my-way'
 import {
@@ -88,6 +88,7 @@ export class RecordServer {
   readonly #tcp: TcpTransport
   readonly #inspection: Inspection | undefined
   #lastSessionId = 0
+  readonly #mounts: Array<{ prefix: string; listener: http.RequestListener }> = []
 
   constructor(options: ServerOptions = {}) {
     this.auth = options.auth
@@ -103,6 +104,35 @@ export class RecordServer {
       const prefix = (typeof options.inspect === 'object' && options.inspect.prefix) || '/_server'
       this.#inspection = new Inspection(this, prefix.replace(/\/+$/, ''))
     }
+  }
+
+  /**
+   * Hand HTTP requests under `prefix` (e.g. `/_ui`) to `listener` instead of
+   * serving records there; it sees `req.url` relative to the prefix. These
+   * requests skip authentication. `prefix` without a trailing slash redirects
+   * to it with one, so relative links work.
+   */
+  mount(prefix: string, listener: http.RequestListener): this {
+    this.#mounts.push({ prefix: prefix.replace(/\/+$/, ''), listener })
+    return this
+  }
+
+  /** Serve `req` from a mounted listener if its path is under one; returns whether it was. */
+  serveMounted(req: IncomingMessage, res: ServerResponse): boolean {
+    const url = req.url ?? '/'
+    for (const { prefix, listener } of this.#mounts) {
+      if (!url.startsWith(prefix)) continue
+      const rest = url.slice(prefix.length)
+      if (rest === '' || rest.startsWith('?')) {
+        res.writeHead(301, { location: `${prefix}/${rest}` }).end()
+        return true
+      }
+      if (!rest.startsWith('/')) continue
+      req.url = rest
+      listener(req, res)
+      return true
+    }
+    return false
   }
 
   /** Register a record handler for a find-my-way route pattern, e.g. `/users/:id`. */

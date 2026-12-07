@@ -1,0 +1,33 @@
+{
+  "name": "@records/ui",
+  "version": "0.1.0",
+  "description": "Web UI for @records/server: browse and edit records, and watch patterns and sessions",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "records-ui": "./src/cli.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "start": "node src/cli.ts",
+    "typecheck": "tsc --noEmit -p app",
+    "demo": "node examples/demo.ts",
+    "test": "vite build --logLevel error && node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@records/client": "0.1.0",
+    "@records/server": "0.1.0",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "react": "19.1.10",
+    "react-dom": "19.1.10",
+    "vite": "8.3.8"
+  }
+}
