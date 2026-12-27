@@ -235,6 +235,7 @@ for (const encoding of ['json', 'msgpack', 'tcp'] as const) {
     try {
       await provider.register('/mine/:id', {
         ...handler,
+        usesAuth: true,
         normalizeQuery: (query, { auth }) => {
           asked.push(auth)
           return { ...query, user: auth.id }
@@ -279,12 +280,12 @@ for (const [name, connect] of Object.entries(transports)) {
       const res = await fetch(`${wsUrl.replace('ws:', 'http:').replace('/ws', '')}${base}/own/1`)
       assert.deepEqual(await res.json(), { session: 'http' })
 
-      // Without usesSession it isn't told, and one answer serves every session.
-      asked.length = 0
-      await provider.register(`${base}/shared/:id`, handler)
+      // Without usesSession one answer serves every session.
+      let shared = 0
+      await provider.register(`${base}/shared/:id`, echo((query) => (shared++, query)).handler)
       await one.get(`${base}/shared/1`)
       await two.get(`${base}/shared/1`)
-      assert.deepEqual(asked, [undefined])
+      assert.equal(shared, 1)
     } finally {
       for (const client of [provider, one, two]) client.close()
     }
@@ -325,17 +326,63 @@ test('session ids differ between servers', async () => {
   assert.equal(new Set(ids).size, 2)
 })
 
-test('client handlers learn nothing about users without shareAuth', async () => {
+test('without usesAuth, a client handler is told nothing and one answer serves every user', async () => {
+  const authed = createServer({ auth: bearerAuth<User>({ verify: (token) => users.get(token) ?? null, shareAuth: ({ id }) => ({ id }) }) })
+  const url = `ws://127.0.0.1:${(await authed.listen(0, '127.0.0.1')).port}/ws`
+  const [provider, bob] = await Promise.all(['a', 'b'].map((token) => WebSocketClient.connect({ url, token })))
+  const calls: unknown[] = []
+  provider!.ws.addEventListener('message', (event) => {
+    const message = JSON.parse(event.data as string) as { op?: string; value?: unknown }
+    if (message.op === 'normalize') calls.push(message.value)
+  })
+  try {
+    await provider!.register('/x/:id', echo(units).handler)
+    await provider!.get('/x/1')
+    await bob!.get('/x/1')
+    assert.deepEqual(calls, [null])
+  } finally {
+    provider!.close()
+    bob!.close()
+    await authed.close()
+  }
+})
+
+test('reading auth or session without the flag fails instead of mixing users up', async () => {
+  const provider = await TcpClient.connect({ port: tcpPort })
+  const logged: string[] = []
+  const original = console.error
+  console.error = (err: Error) => logged.push(err.message)
+  try {
+    await provider.register('/no-auth/:id', echo((_query, { auth }) => ({ user: String(auth?.id) })).handler)
+    await provider.register('/no-session/:id', echo((_query, { session }) => ({ session: String(session) })).handler)
+    await assert.rejects(provider.get('/no-auth/1'), { code: 'internal' })
+    await assert.rejects(provider.get('/no-session/1'), { code: 'internal' })
+    assert.ok(logged.some((m) => m.includes('usesAuth: true')) && logged.some((m) => m.includes('usesSession: true')))
+  } finally {
+    console.error = original
+    provider.close()
+  }
+})
+
+test('usesAuth needs shareAuth on a server that authenticates', async () => {
+  const handler: ClientRecordHandler = {
+    usesAuth: true,
+    normalizeQuery: (_query, { auth }) => ({ user: auth?.id ?? 'nobody' }),
+    get: (ctx) => ({ value: ctx.query.user, rev: '1' }),
+  }
   const authed = createServer({ auth: bearerAuth({ verify: (token) => users.get(token) ?? null }) })
   const { port } = await authed.listenTcp(0, '127.0.0.1')
-  const provider = await TcpClient.connect({ port, token: 'a' })
-  const asked: unknown[] = []
+  const refused = await TcpClient.connect({ port, token: 'a' })
+  const anonymous = await TcpClient.connect({ port: tcpPort })
   try {
-    await provider.register('/x/:id', { normalizeQuery: (query, { auth }) => (asked.push(auth), query), get: () => ({ value: 1, rev: '1' }) })
-    await provider.get('/x/1')
-    assert.deepEqual(asked, [undefined])
+    await assert.rejects(refused.register('/u/:id', handler), { code: 'bad_request', message: /shareAuth/ })
+    await assert.rejects(refused.get('/u/1'), { code: 'not_found' })
+    // Without authentication there are no users to tell apart.
+    await anonymous.register('/u/:id', handler)
+    assert.equal((await anonymous.get('/u/1')).value, 'nobody')
   } finally {
-    provider.close()
+    refused.close()
+    anonymous.close()
     await authed.close()
   }
 })

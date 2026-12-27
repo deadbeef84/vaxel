@@ -68,12 +68,20 @@ export interface ClientRecordHandler<T = unknown> {
    * queries.
    *
    * `auth` is what the server shares about the requester (`shareAuth` of its
-   * AuthenticationHandler), or undefined. To give users different values, put
+   * AuthenticationHandler), if `usesAuth` is set; undefined if the server has
+   * no authentication. To give users different values, put
    * what sets them apart in the result, e.g. `{ user: auth.id }`.
    *
    * `session` identifies the requester's connection, if `usesSession` is set.
+   * Reading either without its flag throws.
    */
   normalizeQuery?(query: Record<string, string>, context: { auth: any; session: string | undefined }): MaybePromise<Record<string, string>>
+  /**
+   * Set if `normalizeQuery` needs `auth`. The server then asks once per
+   * identity as well, so leave it out otherwise. Registering fails if the
+   * server authenticates users but doesn't share anything about them.
+   */
+  usesAuth?: boolean
   /**
    * Set if `normalizeQuery` needs `session`. The server then asks once per
    * session as well, so leave it out otherwise. `session` is new for every
@@ -177,7 +185,7 @@ export abstract class BaseClient {
     // Calls can arrive as soon as the server has registered us, before the reply.
     this.#handlers.set(pattern, handler)
     try {
-      await this.request('register', pattern, handler.normalizeQuery ? { value: { normalizeQuery: true, usesSession: handler.usesSession === true } } : {})
+      await this.request('register', pattern, handler.normalizeQuery ? { value: { normalizeQuery: true, usesAuth: handler.usesAuth === true, usesSession: handler.usesSession === true } } : {})
     } catch (err) {
       if (this.#handlers.get(pattern) === handler) this.#handlers.delete(pattern)
       throw err
@@ -254,8 +262,7 @@ export abstract class BaseClient {
       const handler = this.#handlers.get(call.pattern)
       if (!handler) throw new NotFoundError(`No handler registered for ${call.pattern}`)
       if (call.op === 'normalize') {
-        const { auth, session } = (call.value ?? {}) as { auth?: unknown; session?: string }
-        const query = handler.normalizeQuery ? await handler.normalizeQuery(call.query, { auth, session }) : call.query
+        const query = handler.normalizeQuery ? await handler.normalizeQuery(call.query, normalizeContext(handler, call.value)) : call.query
         this.sendMessage({ type: 'result', id, ok: true, value: query, rev: null })
         return
       }
@@ -309,6 +316,25 @@ export abstract class BaseClient {
       if (error.status === 500) console.error(err)
       this.sendMessage({ type: 'result', id, ok: false, error: { code: error.code, message: error.message } })
     }
+  }
+}
+
+/**
+ * What `normalizeQuery` gets to know about the requester. Reading something
+ * the handler didn't ask for throws: `undefined` could pass for a value, and
+ * give every user the same record instance.
+ */
+function normalizeContext(handler: ClientRecordHandler, value: unknown): { auth: unknown; session: string | undefined } {
+  const { auth, session } = (value ?? {}) as { auth?: unknown; session?: string | null }
+  return {
+    get auth() {
+      if (!handler.usesAuth) throw new Error('normalizeQuery reads auth: set usesAuth: true on the handler')
+      return auth ?? undefined
+    },
+    get session() {
+      if (!handler.usesSession) throw new Error('normalizeQuery reads session: set usesSession: true on the handler')
+      return session ?? undefined
+    },
   }
 }
 

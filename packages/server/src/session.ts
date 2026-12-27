@@ -227,9 +227,10 @@ export class Session {
         return { id, ok: true, path }
       }
       case 'register': {
-        const { normalizeQuery, usesSession } = (msg.value ?? {}) as { normalizeQuery?: unknown; usesSession?: unknown }
+        const { normalizeQuery, usesAuth, usesSession } = (msg.value ?? {}) as Record<string, unknown>
         await server.registerRemote(msg.path, this, auth, signal, {
           normalizesQuery: normalizeQuery === true,
+          usesAuth: usesAuth === true,
           usesSession: usesSession === true,
         })
         if (signal.aborted) server.unregisterRemote(msg.path, this)

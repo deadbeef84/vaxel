@@ -161,6 +161,10 @@ export class RecordServer {
   async registerRemote(pattern: string, session: Session, auth: unknown, signal: AbortSignal, options?: ProviderOptions): Promise<void> {
     await this.authorize({ op: 'register', path: pattern, params: {}, query: {}, auth, signal, session: session.id })
     if (this.#local.has(pattern)) throw new ConflictError(`${pattern} is handled by the server`)
+    if (options?.usesAuth && this.auth && !this.auth.shareAuth) {
+      // It would see every user as the same one.
+      throw new BadRequestError(`${pattern} uses auth, but this server has no shareAuth to say what clients may know about users`)
+    }
 
     let route = this.#remote.get(pattern)
     if (!route) {

@@ -106,7 +106,7 @@ server.route('/inbox', {
 - **Use `ctx.query`, not `ctx.auth`, to pick the value.** Subscribers whose queries normalize alike share one value, loaded with the first one's `ctx.auth`.
 - **Don't let the caller choose.** If you keep other parameters, set the user last: `{ ...query, user: auth.id }`. Otherwise `?user=ada` would make anyone Ada.
 - **Writes** are published to the writer's own instance. Report changes to other users' through `watch`.
-- **Client handlers** are told nothing about users unless you say what, with `shareAuth`. Any client that can register the route sees it, so share only what is needed:
+- **Client handlers** set `usesAuth: true` to get `auth`; the server then asks them once per identity. What they get is up to the server, which says so with `shareAuth`. Any client that can register a route can see it, so share only what is needed. Without `shareAuth`, handlers with `usesAuth` can't register:
 
   ```ts
   bearerAuth({ verify, shareAuth: (user) => ({ id: user.id }) })
@@ -115,7 +115,7 @@ server.route('/inbox', {
 `normalizeQuery` gets a `session` id too, for values that belong to one connection, such as `{ session }`. It is the id shown under [`/_server/sessions`](#inspecting-the-server).
 
 - **It is new for every connection,** so a client that reconnects gets a new instance. It is undefined for HTTP requests, which have no session.
-- **Client handlers** get it only if they set `usesSession: true`, because the server then has to ask them once per session.
+- **Client handlers** get it only if they set `usesSession: true`, because the server then has to ask them once per session. Reading `auth` or `session` without its flag throws, rather than giving everyone the same instance.
 - **It isn't a secret:** don't treat knowing it as proof of anything.
 
 ### Listing
@@ -324,7 +324,7 @@ await client.register('/foo/:bar', createRxJSHandler((ctx) => rxjs.of(ctx.params
 - **Writes:** none are supported; they get `method_not_allowed`.
 - **Errors:** if the observable errors, the error is logged, and the next `get` subscribes again.
 
-On the wire, a registered client receives `{ "type": "call", "id", "op", "pattern", "path", "params", "query", "rev", "value" }` (op is get/put/patch/delete/watch, or unwatch with `id: null` and no answer). It answers with `{ "type": "result", "id", "ok": true, "value", "rev" }` or `{ "type": "result", "id", "ok": false, "error": { "code", "message" } }`, and reports watched changes with `{ "type": "change", "path", "value", "rev" }`, where `path` includes the call's query, if it had one, sorted by name and percent-encoded. A client that registers with `"value": { "normalizeQuery": true }` also gets `normalize` calls, and answers with the normalized `query` as `value`. The call's own `value` holds `auth` if the server has a `shareAuth`, and `session` if the client also registered with `"usesSession": true`; it is null if there is neither.
+On the wire, a registered client receives `{ "type": "call", "id", "op", "pattern", "path", "params", "query", "rev", "value" }` (op is get/put/patch/delete/watch, or unwatch with `id: null` and no answer). It answers with `{ "type": "result", "id", "ok": true, "value", "rev" }` or `{ "type": "result", "id", "ok": false, "error": { "code", "message" } }`, and reports watched changes with `{ "type": "change", "path", "value", "rev" }`, where `path` includes the call's query, if it had one, sorted by name and percent-encoded. A client that registers with `"value": { "normalizeQuery": true }` also gets `normalize` calls, and answers with the normalized `query` as `value`. The call's own `value` holds `auth` (what `shareAuth` returned) if the client also registered with `"usesAuth": true`, and `session` if it did with `"usesSession": true`; it is null if neither.
 
 ## Inspecting the server
 

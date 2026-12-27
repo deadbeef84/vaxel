@@ -8,7 +8,7 @@ export interface BearerAuthOptions<A> {
   /** Accept `?token=` in the URL (browsers can't set headers on WebSockets). Default true. */
   queryToken?: boolean
   realm?: string
-  /** What client handlers' `normalizeQuery` gets to know about an identity. Default: nothing. */
+  /** What client handlers with `usesAuth` get to know about an identity. Without it, they can't register. */
   shareAuth?(auth: A): unknown
 }
 

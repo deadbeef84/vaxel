@@ -47,9 +47,10 @@ export interface AuthenticationHandler<A = unknown> {
   /** URL parameters that carry credentials. They are removed from HTTP requests' `ctx.query`. */
   credentialParams?: readonly string[]
   /**
-   * What client handlers' `normalizeQuery` gets to know about an identity, as
+   * What client handlers with `usesAuth` get to know about an identity, as
    * JSON, e.g. `(user) => ({ id: user.id })`. Every client that may register
-   * the route sees it, so leave out anything private. Default: nothing.
+   * a route can see it, so leave out anything private. Without it, handlers
+   * with `usesAuth` can't register.
    */
   shareAuth?(auth: A): unknown
 }

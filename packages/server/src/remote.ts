@@ -6,6 +6,8 @@ import type { Context, Entry, ListOptions, NormalizeContext, RecordHandler, Unwa
 export interface ProviderOptions {
   /** It has a `normalizeQuery`. */
   normalizesQuery?: boolean
+  /** That depends on the requester's identity. */
+  usesAuth?: boolean
   /** That depends on the requester's session. */
   usesSession?: boolean
 }
@@ -37,6 +39,8 @@ export class RemoteRoute implements RecordHandler {
 
   /** Providers whose handler normalizes queries. Providers of a pattern are expected to agree. */
   readonly #normalizers = new Set<Session>()
+  /** Those of them that need to know the requester's identity. */
+  readonly #authUsers = new Set<Session>()
   /** Those of them that need to know the requester's session. */
   readonly #sessionUsers = new Set<Session>()
   /** What providers may know about an identity. */
@@ -62,10 +66,12 @@ export class RemoteRoute implements RecordHandler {
     return this.#providers.includes(session)
   }
 
-  add(session: Session, { normalizesQuery = false, usesSession = false }: ProviderOptions = {}): void {
+  add(session: Session, { normalizesQuery = false, usesAuth = false, usesSession = false }: ProviderOptions = {}): void {
     if (!this.has(session)) this.#providers.push(session)
     if (normalizesQuery) this.#normalizers.add(session)
     else this.#normalizers.delete(session)
+    if (normalizesQuery && usesAuth) this.#authUsers.add(session)
+    else this.#authUsers.delete(session)
     if (normalizesQuery && usesSession) this.#sessionUsers.add(session)
     else this.#sessionUsers.delete(session)
     this.#normalized.clear()
@@ -74,13 +80,16 @@ export class RemoteRoute implements RecordHandler {
   normalizeQuery(query: Record<string, string>, { auth, session }: NormalizeContext): Record<string, string> | Promise<Record<string, string>> {
     if (this.#normalizers.size === 0) return query
     // The cache key holds exactly what the provider is sent, so users it can tell apart never share an answer.
-    // The session is only part of it if a provider uses it: otherwise each connection would have to ask anew.
-    const shared = JSON.stringify({ auth: this.#shareAuth(auth), session: this.#sessionUsers.size > 0 ? session : undefined })
+    // Identity and session are only part of it if a provider uses them: otherwise each user or connection would ask anew.
+    const shared = JSON.stringify({
+      auth: this.#authUsers.size > 0 ? this.#shareAuth(auth) : undefined,
+      session: this.#sessionUsers.size > 0 ? session : undefined,
+    })
     const key = JSON.stringify([recordKey('', query), shared])
     let normalized = this.#normalized.get(key)
     if (!normalized) {
       if (this.#normalized.size >= MAX_NORMALIZED) this.#normalized.clear()
-      const asked = this.#askNormalized(query, shared === '{}' ? null : JSON.parse(shared))
+      const asked = this.#askNormalized(query, JSON.parse(shared) as { auth?: unknown; session?: string })
       normalized = asked
       this.#normalized.set(key, asked)
       asked.catch(() => {
@@ -90,8 +99,14 @@ export class RemoteRoute implements RecordHandler {
     return normalized
   }
 
-  async #askNormalized(query: Record<string, string>, context: unknown): Promise<Record<string, string>> {
+  async #askNormalized(query: Record<string, string>, requester: { auth?: unknown; session?: string }): Promise<Record<string, string>> {
     for (const provider of this.#normalizers) {
+      const usesAuth = this.#authUsers.has(provider)
+      const usesSession = this.#sessionUsers.has(provider)
+      const context =
+        usesAuth || usesSession
+          ? { ...(usesAuth && { auth: requester.auth ?? null }), ...(usesSession && { session: requester.session ?? null }) }
+          : null
       try {
         const { value } = await provider.call({ op: 'normalize', pattern: this.pattern, path: this.pattern, params: {}, query, rev: null, value: context })
         if (!isQuery(value)) throw new RecordError('internal', 500, 'Client handler returned an invalid query')
@@ -115,6 +130,7 @@ export class RemoteRoute implements RecordHandler {
     if (index === -1) return
     this.#providers.splice(index, 1)
     this.#normalizers.delete(session)
+    this.#authUsers.delete(session)
     this.#sessionUsers.delete(session)
 
     const watches = this.#watches.get(session)

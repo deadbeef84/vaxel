@@ -7,6 +7,8 @@ export interface RxJSHandlerOptions<T> {
   rev?: (value: T) => string
   /** Which queries share an observable; see `ClientRecordHandler.normalizeQuery`. Default: equal ones. */
   normalizeQuery?: ClientRecordHandler['normalizeQuery']
+  /** Set if `normalizeQuery` needs the requester's `auth`. */
+  usesAuth?: boolean
   /** Set if `normalizeQuery` needs the requester's `session`. */
   usesSession?: boolean
 }
@@ -43,7 +45,7 @@ export function createRxJSHandler<T>(
   const toEntry = (value: T | undefined): Entry<NonNullable<T>> | null => (value == null ? null : { value, rev: rev(value) })
 
   return {
-    ...(options.normalizeQuery && { normalizeQuery: options.normalizeQuery, usesSession: options.usesSession }),
+    ...(options.normalizeQuery && { normalizeQuery: options.normalizeQuery, usesAuth: options.usesAuth, usesSession: options.usesSession }),
 
     async get(ctx) {
       const watch = watches.get(recordKey(ctx.path, ctx.query))
