@@ -62,6 +62,7 @@ interface RecordHandler<T> {
   delete?(ctx): Promise<void>
   watch?(ctx, emit: (entry: Entry<T> | null) => void): Unwatch | Promise<Unwatch>
   list?(ctx, options: { pattern, limit, cursor? }): Promise<{ items: string[]; cursor?: string }>
+  normalizeQuery?(query): query | Promise<query>     // which queries are the same record, see below
 }
 ```
 
@@ -71,6 +72,25 @@ interface RecordHandler<T> {
 - Missing `put`/`delete` makes the operation return `method_not_allowed`. Without `patch`, the server applies an [RFC 7396 merge patch](https://www.rfc-editor.org/rfc/rfc7396) itself: `get`, merge, then `put` guarded by the rev it read.
 - `watch` is optional. Implement it when the store can change behind the server's back. It is started when a record gets its first subscriber and stopped after the last one leaves. Emit `null` for a deletion.
 - `list` is optional: it returns the paths of the route's records, sorted, a page at a time (see [Listing](#listing)). `options.pattern` is the route pattern, and `ctx.params` holds any params the caller fixed. Return a `cursor` when there may be more. Stores keyed by record path can use the server's `listByPath` helper, which is how the built-in handlers list. Without `list`, listing gets `method_not_allowed`.
+
+### Query strings
+
+A path with different queries can be different records: `/weather/oslo?units=f` isn't `/weather/oslo`. The handler decides, with `normalizeQuery`. Each distinct result is one record instance, with its own `watch`, value and subscribers, and it is what the other methods get as `ctx.query`:
+
+```ts
+server.route('/weather/:city', {
+  // /weather/oslo, ?units=C and ?units=c&utm=x are one record; ?units=f is another.
+  normalizeQuery: (query) => ({ units: (query.units ?? 'c').toLowerCase() }),
+  get: (ctx) => forecast(ctx.params.city, ctx.query.units),
+})
+```
+
+- **Without it**, every distinct query is an instance. The order of parameters never matters.
+- **Return `{}`** if the query makes no difference. The memory, sqlite, CouchDB and MongoDB handlers do, unless they have a custom `key` or `id`.
+- **It must depend on nothing but `query`.** For [client handlers](#client-handlers) the server asks the client once and caches the answer, and clients sharing a pattern must agree.
+- **Writes** are published to the instance they address. If a write changes what other queries return, report that through `watch`.
+- **Subscribers** get updates under the path and query they asked for (parameters sorted), and unsubscribe with the same.
+- `authorize` sees the normalized query. Credentials in the URL (`?token=`) are removed from HTTP requests first; a custom `AuthenticationHandler` names such parameters in `credentialParams`.
 
 ### Listing
 
@@ -193,7 +213,7 @@ Connect to `/ws` (configurable with `wsPath`). By default every message is JSON,
 
 [Client handlers](#client-handlers) add `register`/`unregister` requests and `call`, `result` and `change` messages.
 
-- Pushes use the canonical path, returned in the `sub` reply: query string dropped, trailing slash removed, segments consistently percent-encoded.
+- Pushes use the canonical path, returned in the `sub` reply: trailing slash removed, segments consistently percent-encoded, and the query, if any, with its parameters sorted (see [Query strings](#query-strings)).
 - Each rev is delivered at most once per subscriber, so a write that the server publishes and the handler's `watch` also reports arrives only once.
 - The server writes all frames for a connection produced in the same tick in one socket write, and encodes each update once, however many subscribers receive it.
 - After a reconnect, subscribe again with the last rev you saw. You only receive the value if it changed.
@@ -248,7 +268,7 @@ await provider.register('/weather/:city', {
 })
 ```
 
-- **Contract:** a `ClientRecordHandler` has the `RecordHandler` shape: `get(ctx)` and optional `put`, `patch`, `delete`, `watch` and `list(ctx, { limit, cursor })`, sync or async. `ctx` has `op`, `pattern`, `path`, `params`, `query` and the caller's `rev`. Throw a `RecordError`, such as `ConflictError` from `@records/client`, to answer with that code. Any other error becomes `internal`, and a missing `put` or `delete` becomes `method_not_allowed`. Without `patch` the client does get, merge patch, then put.
+- **Contract:** a `ClientRecordHandler` has the `RecordHandler` shape: `get(ctx)` and optional `put`, `patch`, `delete`, `watch`, `list(ctx, { limit, cursor })` and [`normalizeQuery(query)`](#query-strings), sync or async. `ctx` has `op`, `pattern`, `path`, `params`, `query` and the caller's `rev`. Throw a `RecordError`, such as `ConflictError` from `@records/client`, to answer with that code. Any other error becomes `internal`, and a missing `put` or `delete` becomes `method_not_allowed`. Without `patch` the client does get, merge patch, then put.
 - **Watch:** the server calls `watch` when a path gets its first subscriber, and the returned function when the last one leaves. Changes passed to `emit` reach subscribers, deduplicated by rev, like a server-side handler's. Without `watch`, subscribers only see writes made through the server.
 - **Several clients per pattern:** any number of clients may register the same pattern. Requests and watches are spread across them round-robin.
 - **When a client goes away** (disconnect or `unregister`):
@@ -261,7 +281,7 @@ await provider.register('/weather/:city', {
 
 ### Observables as records
 
-`createRxJSHandler` from `@records/client/rxjs` turns an observable per path into a read-only client handler. It needs `rxjs` 7 installed alongside the client.
+`createRxJSHandler` from `@records/client/rxjs` turns an observable per path and query into a read-only client handler. It needs `rxjs` 7 installed alongside the client.
 
 ```ts
 import * as rxjs from 'rxjs'
@@ -274,10 +294,11 @@ await client.register('/foo/:bar', createRxJSHandler((ctx) => rxjs.of(ctx.params
 - **Subscriptions:** the observable is subscribed when the path gets its first subscriber, and unsubscribed after the last one leaves. Each value it emits is sent to subscribers.
 - **Missing records:** `null` or `undefined`, or completing without a value, means the record doesn't exist.
 - **Revs:** by default a rev is a hash of the value's JSON, so equal values aren't resent and every client serving the pattern agrees. Pass `{ rev: (value) => … }` to choose your own.
+- **Queries:** pass `{ normalizeQuery: (query) => … }` to choose which queries share an observable (see [Query strings](#query-strings)).
 - **Writes:** none are supported; they get `method_not_allowed`.
 - **Errors:** if the observable errors, the error is logged, and the next `get` subscribes again.
 
-On the wire, a registered client receives `{ "type": "call", "id", "op", "pattern", "path", "params", "query", "rev", "value" }` (op is get/put/patch/delete/watch, or unwatch with `id: null` and no answer). It answers with `{ "type": "result", "id", "ok": true, "value", "rev" }` or `{ "type": "result", "id", "ok": false, "error": { "code", "message" } }`, and reports watched changes with `{ "type": "change", "path", "value", "rev" }`.
+On the wire, a registered client receives `{ "type": "call", "id", "op", "pattern", "path", "params", "query", "rev", "value" }` (op is get/put/patch/delete/watch, or unwatch with `id: null` and no answer). It answers with `{ "type": "result", "id", "ok": true, "value", "rev" }` or `{ "type": "result", "id", "ok": false, "error": { "code", "message" } }`, and reports watched changes with `{ "type": "change", "path", "value", "rev" }`, where `path` includes the call's query, if it had one, sorted by name and percent-encoded. A client that registers with `"value": { "normalizeQuery": true }` also gets `normalize` calls, and answers with the normalized `query` as `value`.
 
 ## Inspecting the server
 

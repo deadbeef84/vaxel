@@ -12,7 +12,7 @@ import {
   type Rev,
 } from '@records/protocol'
 import type { Subscriber } from './hub.ts'
-import { normalizePath } from './path.ts'
+import { normalizeUrl } from './path.ts'
 import type { RecordServer } from './server.ts'
 import type { Entry } from './types.ts'
 
@@ -76,7 +76,7 @@ export class Session {
   readonly #subscriber: Subscriber
   #nextCallId = 1
   readonly #calls = new Map<number, PendingCall>()
-  /** Paths this client handler watches, to the emit function of their topic. */
+  /** Record instances (see `recordKey`) this client handler watches, to the emit function of their topic. */
   readonly #watches = new Map<string, (entry: Entry | null) => void>()
 
   constructor(server: RecordServer, auth: unknown, send: (message: Message) => void, info: SessionInfo) {
@@ -147,13 +147,13 @@ export class Session {
     if (!this.#controller.signal.aborted) this.#send({ type: 'call', id: null, ...message })
   }
 
-  /** Route this client's changes for `path` to `emit`. */
-  watchPath(path: string, emit: (entry: Entry | null) => void): void {
-    this.#watches.set(path, emit)
+  /** Route this client's changes for the record instance `key` to `emit`. */
+  watch(key: string, emit: (entry: Entry | null) => void): void {
+    this.#watches.set(key, emit)
   }
 
-  unwatchPath(path: string): void {
-    this.#watches.delete(path)
+  unwatch(key: string): void {
+    this.#watches.delete(key)
   }
 
   close(): void {
@@ -221,13 +221,14 @@ export class Session {
         return { id, ok: true, path, value: entry?.value ?? null, rev: entry?.rev ?? null }
       }
       case 'unsub': {
-        const path = normalizePath(msg.path)
+        const path = normalizeUrl(msg.path)
         server.unsubscribe(path, this.#subscriber)
         this.#unsubscribed(path)
         return { id, ok: true, path }
       }
       case 'register': {
-        await server.registerRemote(msg.path, this, auth, signal)
+        const { normalizeQuery } = (msg.value ?? {}) as { normalizeQuery?: unknown }
+        await server.registerRemote(msg.path, this, auth, signal, normalizeQuery === true)
         if (signal.aborted) server.unregisterRemote(msg.path, this)
         return { id, ok: true, path: msg.path }
       }

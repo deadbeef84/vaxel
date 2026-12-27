@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { BadRequestError, MethodNotAllowedError, PayloadTooLargeError, toRecordError, UnauthorizedError } from '@records/protocol'
 import type { CrudOp, RecordServer } from './server.ts'
+import { omitParams } from './path.ts'
 import type { Rev } from './types.ts'
 
 const METHODS: Record<string, CrudOp> = {
@@ -77,13 +78,14 @@ export function createHttpHandler(server: RecordServer) {
         throw new MethodNotAllowedError()
       }
 
-      const url = req.url ?? '/'
+      const requested = req.url ?? '/'
       const auth = await server.authenticate({
         transport: 'http',
         headers: req.headers,
-        url,
+        url: requested,
         remoteAddress: req.socket.remoteAddress,
       })
+      const url = omitParams(requested, server.auth?.credentialParams ?? [])
 
       // GET /users/:id?list[&limit=50][&cursor=…] lists the route's records.
       if (op === 'get' && /[?&]list(=|&|$)/.test(url)) {

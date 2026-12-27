@@ -3,6 +3,7 @@ import {
   mergePatch,
   MethodNotAllowedError,
   NotFoundError,
+  recordKey,
   toRecordError,
   type Call,
   type ClientMessage,
@@ -43,6 +44,7 @@ export interface CallContext {
   pattern: string
   path: string
   params: Record<string, string | undefined>
+  /** Query parameters, as `normalizeQuery` returned them. */
   query: Record<string, string>
   /** For writes: the rev the writer expects; throw ConflictError if it is stale. */
   rev?: Rev
@@ -56,13 +58,22 @@ type MaybePromise<T> = T | Promise<T>
  * ConflictError, from @records/protocol) to answer with that error code.
  */
 export interface ClientRecordHandler<T = unknown> {
+  /**
+   * Optional: reduce a query to the parameters that matter, e.g. drop unknown
+   * ones, fill in defaults, unify spellings. Each distinct result is a record
+   * instance of its own, watched separately, and is what the other methods
+   * get as `ctx.query`. The server caches results, so it must depend on
+   * nothing but `query`, and clients sharing a pattern must agree. Without
+   * it, every distinct query is an instance. Return `{}` to ignore queries.
+   */
+  normalizeQuery?(query: Record<string, string>): MaybePromise<Record<string, string>>
   /** `null` means the record does not exist. */
   get(ctx: CallContext): MaybePromise<Entry<T> | null>
   put?(ctx: CallContext, value: T): MaybePromise<Entry<T>>
   /** Optional: without it the client does get + JSON merge patch + put. */
   patch?(ctx: CallContext, patch: unknown): MaybePromise<Entry<T>>
   delete?(ctx: CallContext): MaybePromise<void>
-  /** Called when the path gets its first subscriber; report changes with `emit` until the returned function is called. */
+  /** Called when a path and normalized query gets its first subscriber; report changes with `emit` until the returned function is called. */
   watch?(ctx: CallContext, emit: (entry: Entry<T> | null) => void): MaybePromise<() => void>
   /**
    * Optional: paths of the records matching `ctx.pattern` whose params agree
@@ -90,7 +101,7 @@ export abstract class BaseClient {
   readonly #pending = new Map<number, { resolve: (reply: Reply) => void; reject: (err: Error) => void }>()
   readonly #listeners: { [E in keyof Events]: Set<Events[E]> } = { update: new Set(), end: new Set(), close: new Set() }
   readonly #handlers = new Map<string, ClientRecordHandler<any>>()
-  /** Active watches by path. */
+  /** Active watches by record instance (see `recordKey`). */
   readonly #watches = new Map<string, { pattern: string; unwatch: () => void }>()
 
   on<E extends keyof Events>(event: E, listener: Events[E]): this {
@@ -153,7 +164,7 @@ export abstract class BaseClient {
     // Calls can arrive as soon as the server has registered us, before the reply.
     this.#handlers.set(pattern, handler)
     try {
-      await this.request('register', pattern)
+      await this.request('register', pattern, handler.normalizeQuery ? { value: { normalizeQuery: true } } : {})
     } catch (err) {
       if (this.#handlers.get(pattern) === handler) this.#handlers.delete(pattern)
       throw err
@@ -217,8 +228,9 @@ export abstract class BaseClient {
 
   async #onCall(call: Call): Promise<void> {
     if (call.op === 'unwatch') {
-      const watch = this.#watches.get(call.path)
-      this.#watches.delete(call.path)
+      const key = recordKey(call.path, call.query)
+      const watch = this.#watches.get(key)
+      this.#watches.delete(key)
       watch?.unwatch()
       return
     }
@@ -228,6 +240,11 @@ export abstract class BaseClient {
     try {
       const handler = this.#handlers.get(call.pattern)
       if (!handler) throw new NotFoundError(`No handler registered for ${call.pattern}`)
+      if (call.op === 'normalize') {
+        const query = handler.normalizeQuery ? await handler.normalizeQuery(call.query) : call.query
+        this.sendMessage({ type: 'result', id, ok: true, value: query, rev: null })
+        return
+      }
       const ctx: CallContext = {
         op: call.op,
         pattern: call.pattern,
@@ -255,7 +272,7 @@ export abstract class BaseClient {
           break
         case 'watch':
           if (handler.watch) {
-            const path = call.path
+            const path = recordKey(call.path, call.query)
             const unwatch = await handler.watch(ctx, (changed) => {
               if (this.#watches.has(path)) {
                 this.sendMessage({ type: 'change', path, value: changed?.value ?? null, rev: changed?.rev ?? null })

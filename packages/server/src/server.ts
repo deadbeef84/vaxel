@@ -8,15 +8,16 @@ import {
   mergePatch,
   MethodNotAllowedError,
   NotFoundError,
+  recordKey,
   UnauthorizedError,
   type ListPage,
 } from '@records/protocol'
-import { Hub, type Subscriber } from './hub.ts'
+import { Hub, type Subscriber, type Target } from './hub.ts'
 import { createHttpHandler } from './http.ts'
 import { Inspection } from './inspect.ts'
 import { RemoteRoute } from './remote.ts'
 import type { Session } from './session.ts'
-import { normalizePath } from './path.ts'
+import { normalizePath, normalizeUrl, parseQuery } from './path.ts'
 import { deriveContext, RequestContext } from './context.ts'
 import type { AuthenticationHandler, AuthRequest, Context, Entry, Op, RecordHandler, Rev } from './types.ts'
 import { createTcpTransport, type TcpTransport } from './tcp.ts'
@@ -151,8 +152,9 @@ export class RecordServer {
   /**
    * A client registers itself as the handler for `pattern`. Several clients
    * may register the same pattern; requests are spread across them.
+   * `normalizesQuery` says that the client's handler has a `normalizeQuery`.
    */
-  async registerRemote(pattern: string, session: Session, auth: unknown, signal: AbortSignal): Promise<void> {
+  async registerRemote(pattern: string, session: Session, auth: unknown, signal: AbortSignal, normalizesQuery = false): Promise<void> {
     await this.authorize({ op: 'register', path: pattern, params: {}, query: {}, auth, signal })
     if (this.#local.has(pattern)) throw new ConflictError(`${pattern} is handled by the server`)
 
@@ -165,12 +167,12 @@ export class RecordServer {
         throw new BadRequestError(`Cannot register ${pattern}: ${(err as Error).message}`)
       }
       this.#remote.set(pattern, route)
-      route.add(session)
+      route.add(session, normalizesQuery)
       this.#providersChanged(session)
       this.#moveSubscriptions()
       return
     }
-    route.add(session)
+    route.add(session, normalizesQuery)
     this.#providersChanged(session)
   }
 
@@ -249,18 +251,37 @@ export class RecordServer {
       const found = this.router.find('GET', topic.path)
       const store = found?.store as RouteStore | null | undefined
       if (!found || !store || store.handler === topic.handler) continue
-      const ctx = new RequestContext(
-        'sub',
-        topic.path,
-        { ...found.params },
-        // The path has no query string: keep the one the topic was opened with.
-        topic.ctx.query,
-        undefined,
-        topic.ctx.auth,
-        topic.ctx.signal,
-      )
-      void this.hub.move(topic.path, ctx, store.handler, (ctx) => this.authorize(ctx))
+      const { signal } = new AbortController()
+      this.hub.move(topic.key, ({ path, auth }) => this.#locate(path, { auth, signal }))
     }
+  }
+
+  /**
+   * The record instance a subscription to `url` belongs to, authorized. Routes
+   * may change while the query is normalized and authorized, so this repeats
+   * until the handler it found is still the one serving `url`.
+   */
+  async #locate(url: string, opts: { auth: unknown; signal: AbortSignal }): Promise<Target> {
+    for (;;) {
+      const { handler, ctx } = this.resolve('sub', url, opts)
+      const current = () => (this.router.find('GET', url)?.store as RouteStore | null | undefined)?.handler === handler
+      try {
+        await this.#prepare(handler, ctx)
+      } catch (err) {
+        if (current()) throw err
+        continue
+      }
+      if (current()) return { handler, ctx }
+    }
+  }
+
+  /** Normalize the query, then authorize: `authorize` sees what the handler will. */
+  async #prepare(handler: RecordHandler, ctx: Context): Promise<void> {
+    if (handler.normalizeQuery) {
+      const query = handler.normalizeQuery(ctx.query)
+      ctx.query = query instanceof Promise ? await query : query
+    }
+    await this.authorize(ctx)
   }
 
   resolve(op: Op, url: string, opts: { rev?: Rev; auth: unknown; signal: AbortSignal }): ResolvedRoute {
@@ -276,7 +297,7 @@ export class RecordServer {
       op,
       url,
       { ...found.params },
-      { ...(found.searchParams as Record<string, string>) },
+      parseQuery(url),
       opts.rev,
       opts.auth,
       opts.signal,
@@ -301,7 +322,7 @@ export class RecordServer {
   /** Run a CRUD operation. Shared by the HTTP and WebSocket transports. */
   async execute(op: CrudOp, url: string, opts: ExecuteOptions): Promise<ExecuteResult> {
     const { handler, ctx } = this.resolve(op, url, opts)
-    await this.authorize(ctx)
+    await this.#prepare(handler, ctx)
 
     switch (op) {
       case 'get': {
@@ -311,20 +332,20 @@ export class RecordServer {
       case 'put': {
         if (!handler.put) throw new MethodNotAllowedError()
         const entry = await handler.put(ctx, opts.value)
-        this.hub.publish(ctx.path, entry, handler)
+        this.hub.publish(recordKey(ctx.path, ctx.query), entry, handler)
         return { op, entry }
       }
       case 'patch': {
         const entry = handler.patch
           ? await handler.patch(ctx, opts.value)
           : await this.#patchFallback(handler, ctx, opts.value)
-        this.hub.publish(ctx.path, entry, handler)
+        this.hub.publish(recordKey(ctx.path, ctx.query), entry, handler)
         return { op, entry }
       }
       case 'delete': {
         if (!handler.delete) throw new MethodNotAllowedError()
         await handler.delete(ctx)
-        this.hub.publish(ctx.path, null, handler)
+        this.hub.publish(recordKey(ctx.path, ctx.query), null, handler)
         return { op }
       }
     }
@@ -380,16 +401,19 @@ export class RecordServer {
     yield* this.#remote
   }
 
-  /** Subscribe to a record. Returns the current entry (null if it does not exist). */
+  /**
+   * Subscribe to a record. Returns the current entry (null if it does not
+   * exist), and the canonical path and query that updates will carry.
+   */
   async subscribe(url: string, subscriber: Subscriber, opts: { auth: unknown; signal: AbortSignal }): Promise<{ path: string; entry: Entry | null }> {
-    const { handler, ctx } = this.resolve('sub', url, opts)
-    await this.authorize(ctx)
-    const entry = await this.hub.subscribe(ctx, handler, subscriber)
-    return { path: ctx.path, entry }
+    const { handler, ctx } = await this.#locate(url, opts)
+    const path = normalizeUrl(url)
+    const entry = await this.hub.subscribe(ctx, handler, subscriber, path)
+    return { path, entry }
   }
 
   unsubscribe(url: string, subscriber: Subscriber): void {
-    this.hub.unsubscribe(normalizePath(url), subscriber)
+    this.hub.unsubscribe(normalizeUrl(url), subscriber)
   }
 
   async #patchFallback(handler: RecordHandler, ctx: Context, patch: unknown): Promise<Entry> {

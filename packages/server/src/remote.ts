@@ -1,9 +1,11 @@
-import { RecordError, toRecordError, UnavailableError, type CallOp, type ListPage } from '@records/protocol'
+import { RecordError, recordKey, toRecordError, UnavailableError, type CallOp, type ListPage } from '@records/protocol'
 import type { Session } from './session.ts'
 import type { Context, Entry, ListOptions, RecordHandler, Unwatch } from './types.ts'
 
-/** One watched path, and the provider currently watching it. */
+/** One watched record instance, and the provider currently watching it. */
 interface Watch {
+  /** The instance's `recordKey`. */
+  key: string
   ctx: Context
   emit: (entry: Entry | null) => void
   end: (error: RecordError) => void
@@ -22,8 +24,13 @@ export class RemoteRoute implements RecordHandler {
   readonly pattern: string
   readonly #providers: Session[] = []
   #next = 0
-  /** Per provider: the paths it watches for this route. */
+  /** Per provider: the instances it watches for this route. */
   readonly #watches = new Map<Session, Map<string, Watch>>()
+
+  /** Providers whose handler normalizes queries. Providers of a pattern are expected to agree. */
+  readonly #normalizers = new Set<Session>()
+  /** Normalized queries by the query asked for: normalizing depends on nothing else. */
+  readonly #normalized = new Map<string, Promise<Record<string, string>>>()
 
   constructor(pattern: string) {
     this.pattern = pattern
@@ -42,8 +49,42 @@ export class RemoteRoute implements RecordHandler {
     return this.#providers.includes(session)
   }
 
-  add(session: Session): void {
+  add(session: Session, normalizesQuery = false): void {
     if (!this.has(session)) this.#providers.push(session)
+    if (normalizesQuery) this.#normalizers.add(session)
+    else this.#normalizers.delete(session)
+    this.#normalized.clear()
+  }
+
+  normalizeQuery(query: Record<string, string>): Record<string, string> | Promise<Record<string, string>> {
+    if (this.#normalizers.size === 0) return query
+    const key = recordKey('', query)
+    let normalized = this.#normalized.get(key)
+    if (!normalized) {
+      if (this.#normalized.size >= MAX_NORMALIZED) this.#normalized.clear()
+      const asked = this.#askNormalized(query)
+      normalized = asked
+      this.#normalized.set(key, asked)
+      asked.catch(() => {
+        if (this.#normalized.get(key) === asked) this.#normalized.delete(key)
+      })
+    }
+    return normalized
+  }
+
+  async #askNormalized(query: Record<string, string>): Promise<Record<string, string>> {
+    for (const provider of this.#normalizers) {
+      try {
+        const { value } = await provider.call({ op: 'normalize', pattern: this.pattern, path: this.pattern, params: {}, query, rev: null, value: null })
+        if (!isQuery(value)) throw new RecordError('internal', 500, 'Client handler returned an invalid query')
+        return value
+      } catch (err) {
+        // It went away: ask the next one.
+        if (!(err instanceof UnavailableError)) throw err
+      }
+    }
+    if (this.#providers.length === 0) throw new UnavailableError(`No client handles ${this.pattern}`)
+    return query
   }
 
   /**
@@ -55,6 +96,7 @@ export class RemoteRoute implements RecordHandler {
     const index = this.#providers.indexOf(session)
     if (index === -1) return
     this.#providers.splice(index, 1)
+    this.#normalizers.delete(session)
 
     const watches = this.#watches.get(session)
     if (!watches) return
@@ -114,7 +156,7 @@ export class RemoteRoute implements RecordHandler {
   }
 
   async watch(ctx: Context, emit: (entry: Entry | null) => void, end: (error: RecordError) => void): Promise<Unwatch> {
-    const watch: Watch = { ctx, emit, end, stopped: false }
+    const watch: Watch = { key: recordKey(ctx.path, ctx.query), ctx, emit, end, stopped: false }
     await this.#attach(watch)
     return () => {
       watch.stopped = true
@@ -125,12 +167,11 @@ export class RemoteRoute implements RecordHandler {
   /** Have a provider watch the path. */
   async #attach(watch: Watch): Promise<void> {
     const provider = this.#pick()
-    const path = watch.ctx.path
     // Listen before asking, so changes sent right after the ack aren't missed.
-    provider.watchPath(path, watch.emit)
+    provider.watch(watch.key, watch.emit)
     let watches = this.#watches.get(provider)
     if (!watches) this.#watches.set(provider, (watches = new Map()))
-    watches.set(path, watch)
+    watches.set(watch.key, watch)
     watch.provider = provider
     try {
       await provider.call(this.#message('watch', watch.ctx))
@@ -145,11 +186,10 @@ export class RemoteRoute implements RecordHandler {
     const provider = watch.provider
     if (!provider) return
     watch.provider = undefined
-    const path = watch.ctx.path
     const watches = this.#watches.get(provider)
-    watches?.delete(path)
+    watches?.delete(watch.key)
     if (watches?.size === 0) this.#watches.delete(provider)
-    provider.unwatchPath(path)
+    provider.unwatch(watch.key)
     provider.notify(this.#message('unwatch', watch.ctx))
   }
 
@@ -167,6 +207,14 @@ export class RemoteRoute implements RecordHandler {
   #message(op: CallOp, ctx: Context, value: unknown = null) {
     return { op, pattern: this.pattern, path: ctx.path, params: ctx.params, query: ctx.query, rev: ctx.rev ?? null, value }
   }
+}
+
+/** Bounds the cache, since clients choose the queries. */
+const MAX_NORMALIZED = 1000
+
+function isQuery(value: unknown): value is Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  return Object.values(value).every((v) => typeof v === 'string' || (Array.isArray(v) && v.every((item) => typeof item === 'string')))
 }
 
 function toEntry(result: { value: unknown; rev: string | null }): Entry {

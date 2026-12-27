@@ -1,10 +1,12 @@
 import type { Observable, Subscription } from 'rxjs'
-import type { Entry } from '@records/protocol'
+import { recordKey, type Entry } from '@records/protocol'
 import type { CallContext, ClientRecordHandler } from './base.ts'
 
 export interface RxJSHandlerOptions<T> {
   /** Rev for a value. Default: a hash of its JSON, so equal values get equal revs. */
   rev?: (value: T) => string
+  /** Which queries share an observable; see `ClientRecordHandler.normalizeQuery`. Default: equal ones. */
+  normalizeQuery?: ClientRecordHandler['normalizeQuery']
 }
 
 interface Watch {
@@ -16,12 +18,12 @@ interface Watch {
 
 /**
  * A read-only client handler whose records are the values of an observable,
- * created per path by `factory`:
+ * created per path and query by `factory`:
  *
  *     await client.register('/foo/:bar', createRxJSHandler((ctx) => rxjs.of(ctx.params.bar)))
  *
  * `get` answers with the observable's first value, or the latest one while
- * the path is watched. Subscribers receive every value after that. `null` or
+ * it is watched. Subscribers receive every value after that. `null` or
  * `undefined`, or completing without a value, means the record does not exist.
  *
  * Revs are a hash of the value (see `options.rev`), so they agree between
@@ -39,8 +41,10 @@ export function createRxJSHandler<T>(
   const toEntry = (value: T | undefined): Entry<NonNullable<T>> | null => (value == null ? null : { value, rev: rev(value) })
 
   return {
+    ...(options.normalizeQuery && { normalizeQuery: options.normalizeQuery }),
+
     async get(ctx) {
-      const watch = watches.get(ctx.path)
+      const watch = watches.get(recordKey(ctx.path, ctx.query))
       if (watch) {
         await watch.first
         return (watch.entry ?? null) as Entry<NonNullable<T>> | null
@@ -49,6 +53,7 @@ export function createRxJSHandler<T>(
     },
 
     watch(ctx, emit) {
+      const key = recordKey(ctx.path, ctx.query)
       let settle!: () => void
       let fail!: (err: unknown) => void
       const watch: Watch = {
@@ -60,7 +65,7 @@ export function createRxJSHandler<T>(
       }
       // Only `get` awaits `first`; don't report a failure nobody asked about as unhandled.
       watch.first.catch(() => {})
-      watches.set(ctx.path, watch)
+      watches.set(key, watch)
 
       const subscription = factory(ctx).subscribe({
         next: (value) => {
@@ -72,8 +77,8 @@ export function createRxJSHandler<T>(
         error: (err: unknown) => {
           fail(err)
           // Later gets subscribe afresh instead of serving the last value.
-          if (watches.get(ctx.path) === watch) watches.delete(ctx.path)
-          console.error(`createRxJSHandler: observable for ${ctx.path} failed`, err)
+          if (watches.get(key) === watch) watches.delete(key)
+          console.error(`createRxJSHandler: observable for ${key} failed`, err)
         },
         complete: () => {
           if (watch.entry === undefined) watch.entry = null
@@ -83,7 +88,7 @@ export function createRxJSHandler<T>(
 
       return () => {
         subscription.unsubscribe()
-        if (watches.get(ctx.path) === watch) watches.delete(ctx.path)
+        if (watches.get(key) === watch) watches.delete(key)
       }
     },
   }

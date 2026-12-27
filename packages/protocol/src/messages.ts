@@ -64,9 +64,11 @@ export interface Update {
 
 /**
  * Operations the server asks a client handler to perform. For `list`, `value`
- * is `{ limit, cursor }` and the result's value a ListPage.
+ * is `{ limit, cursor }` and the result's value a ListPage. `normalize` asks
+ * for the normalized form of `query`, returned as the result's value; only
+ * clients that registered with `value: { normalizeQuery: true }` get it.
  */
-export type CallOp = 'get' | 'put' | 'patch' | 'delete' | 'watch' | 'unwatch' | 'list'
+export type CallOp = 'get' | 'put' | 'patch' | 'delete' | 'watch' | 'unwatch' | 'list' | 'normalize'
 
 /** Server → client handler: run `op` for `path`, which matched the registered `pattern`. */
 export interface Call {
@@ -90,6 +92,7 @@ export type Result =
 /** Client handler → server: a watched record changed. `value` and `rev` are null when it was deleted. */
 export interface Change {
   type: 'change'
+  /** The watch call's path, plus its query if it had one (see `recordKey`). */
   path: string
   value: unknown
   rev: Rev | null

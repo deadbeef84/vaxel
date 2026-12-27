@@ -4,6 +4,7 @@ import { BadRequestError, ConflictError, RecordError } from '@records/protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
 import { batched } from './batched.ts'
 import { listByPath } from './list.ts'
+import { ignoreQuery } from './query.ts'
 
 export interface MongodbRecordHandlerOptions {
   /** Collection holding the records, one document each, with the record id as a string `_id`. */
@@ -267,6 +268,8 @@ export function mongodbRecordHandler<T extends Record<string, unknown> = Record<
     },
   }
   if (!options.id) handler.list = (ctx, list) => listByPath(scanIds, ctx.params, list)
+  // A custom id may depend on the query.
+  if (!options.id) handler.normalizeQuery = ignoreQuery
   return handler
 }
 

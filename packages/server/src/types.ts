@@ -20,6 +20,7 @@ export interface Context<A = unknown> {
   readonly path: string
   /** Route params from find-my-way. */
   params: Record<string, string | undefined>
+  /** Query parameters, as the handler's `normalizeQuery` returned them. */
   query: Record<string, string>
   /** Rev the client currently holds (If-Match / If-None-Match / ws `rev`). */
   rev?: Rev
@@ -41,6 +42,8 @@ export interface AuthenticationHandler<A = unknown> {
   authenticate(req: AuthRequest): Promise<A | null>
   /** Called before every operation. `false` → 403. */
   authorize?(ctx: Context<A>): boolean | Promise<boolean>
+  /** URL parameters that carry credentials. They are removed from HTTP requests' `ctx.query`. */
+  credentialParams?: readonly string[]
 }
 
 export type Unwatch = () => void
@@ -56,6 +59,15 @@ export interface ListOptions {
 }
 
 export interface RecordHandler<T = unknown> {
+  /**
+   * Optional. Reduce a query to the parameters that matter, e.g. drop unknown
+   * ones, fill in defaults, unify spellings. Each distinct result is a record
+   * instance of its own, with its own watch and subscribers, and is what the
+   * other methods get as `ctx.query`. Must depend on nothing but `query`.
+   * Without it, every distinct query is an instance (the order of parameters
+   * doesn't matter). Return `{}` if the query makes no difference.
+   */
+  normalizeQuery?(query: Record<string, string>): Record<string, string> | Promise<Record<string, string>>
   /** `null` means the record does not exist. */
   get(ctx: Context): Promise<Entry<T> | null>
   /** Create or replace. If `ctx.rev` is set and stale, throw ConflictError. */

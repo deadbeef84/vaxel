@@ -1,3 +1,6 @@
+import { parse } from 'node:querystring'
+import { recordKey } from '@records/protocol'
+
 // Characters encodeURIComponent leaves as-is, plus '/'.
 const CANONICAL = /^[A-Za-z0-9\-_.!~*'()/]*$/
 
@@ -35,4 +38,29 @@ export function normalizePath(url: string): string {
   if (!path.startsWith('/')) path = `/${path}`
   if (path.length > 1 && path.endsWith('/')) path = path.slice(0, -1)
   return path
+}
+
+/** The query parameters of `url`, without a fragment. */
+export function parseQuery(url: string): Record<string, string> {
+  const hash = url.indexOf('#')
+  const end = hash === -1 ? url.length : hash
+  const start = url.indexOf('?')
+  if (start === -1 || start + 1 >= end) return {}
+  return { ...(parse(url.slice(start + 1, end)) as Record<string, string>) }
+}
+
+/** `url` without the query parameters `names`. */
+export function omitParams(url: string, names: readonly string[]): string {
+  const start = url.indexOf('?')
+  if (start === -1 || names.length === 0) return url
+  const kept = url
+    .slice(start + 1)
+    .split('&')
+    .filter((pair) => !Object.keys(parse(pair)).some((name) => names.includes(name)))
+  return kept.length > 0 ? `${url.slice(0, start)}?${kept.join('&')}` : url.slice(0, start)
+}
+
+/** Canonical path and query of `url`: what subscribers see their record as. */
+export function normalizeUrl(url: string): string {
+  return recordKey(normalizePath(url), parseQuery(url))
 }

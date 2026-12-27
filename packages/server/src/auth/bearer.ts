@@ -36,5 +36,6 @@ export function bearerAuth<A>(options: BearerAuthOptions<A>): AuthenticationHand
       return identity
     },
     authorize: options.authorize,
+    credentialParams: queryToken ? ['token'] : [],
   }
 }

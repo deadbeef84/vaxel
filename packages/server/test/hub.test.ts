@@ -47,7 +47,7 @@ test('a topic moved while loading resolves subscribers with the new handler valu
   const updates: Update[] = []
   const pending = hub.subscribe(ctx('/r'), slow, { send: (u) => updates.push(u), end: () => {} })
 
-  await hub.move('/r', ctx('/r'), fast, async () => {})
+  hub.move('/r', async () => ({ ctx: ctx('/r'), handler: fast }))
   release()
   assert.deepEqual(await pending, { value: 'new', rev: 'a' })
   assert.deepEqual(updates, [])
@@ -60,7 +60,7 @@ test('after a move, changes from the old handler are ignored', async () => {
   const updates: Update[] = []
   await hub.subscribe(ctx('/r'), old, { send: (u) => updates.push(u), end: () => {} })
 
-  await hub.move('/r', ctx('/r'), next, async () => {})
+  hub.move('/r', async () => ({ ctx: ctx('/r'), handler: next }))
   await tick()
   // Same rev string as before the move, but from another handler: still delivered.
   assert.deepEqual(updates, [{ type: 'update', path: '/r', value: 'new', rev: '1' }])

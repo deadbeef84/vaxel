@@ -105,3 +105,22 @@ test('equal values get equal revs, across handlers', async () => {
   assert.equal(first!.rev, second!.rev)
   assert.notEqual(first!.rev, (await createRxJSHandler(() => rxjs.of({ a: 2 })).get(ctx))!.rev)
 })
+
+test('each normalized query has its own observable', async () => {
+  const client = await WebSocketClient.connect({ url })
+  let created = 0
+  try {
+    await client.register(
+      '/rx/:id',
+      createRxJSHandler((ctx) => rxjs.defer(() => (created++, rxjs.concat(rxjs.of(ctx.query.units), rxjs.NEVER))), {
+        normalizeQuery: (query) => ({ units: query.units ?? 'c' }),
+      }),
+    )
+    assert.equal((await client.sub('/rx/1')).value, 'c')
+    assert.equal((await client.sub('/rx/1?units=c')).value, 'c')
+    assert.equal((await client.sub('/rx/1?units=f')).value, 'f')
+    assert.equal(created, 2)
+  } finally {
+    client.close()
+  }
+})
