@@ -13,6 +13,7 @@ export class RequestContext<A = unknown> implements Context<A> {
   rev: Rev | undefined
   auth: A
   signal: AbortSignal
+  session: string | undefined
   readonly #url: string
   #path: string | undefined
 
@@ -24,6 +25,7 @@ export class RequestContext<A = unknown> implements Context<A> {
     rev: Rev | undefined,
     auth: A,
     signal: AbortSignal,
+    session?: string,
   ) {
     this.op = op
     this.#url = url
@@ -32,6 +34,7 @@ export class RequestContext<A = unknown> implements Context<A> {
     this.rev = rev
     this.auth = auth
     this.signal = signal
+    this.session = session
   }
 
   get path(): string {
@@ -52,6 +55,7 @@ export function deriveContext<A>(ctx: Context<A>, overrides: Partial<Pick<Contex
     rev: ctx.rev,
     auth: ctx.auth,
     signal: ctx.signal,
+    session: ctx.session,
     ...overrides,
   }
 }

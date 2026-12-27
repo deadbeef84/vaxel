@@ -256,6 +256,75 @@ for (const encoding of ['json', 'msgpack', 'tcp'] as const) {
   })
 }
 
+for (const [name, connect] of Object.entries(transports)) {
+  test(`${name}: normalizeQuery can tell sessions apart if the handler asks for it`, async () => {
+    const [provider, one, two] = await Promise.all([connect(), connect(), connect()])
+    const base = `/${name.replace(' ', '-')}`
+    const asked: Array<string | undefined> = []
+    const normalizeQuery: ClientRecordHandler['normalizeQuery'] = (query, { session }) => {
+      asked.push(session)
+      return { ...query, session: session ?? 'http' }
+    }
+    const { handler } = echo(normalizeQuery)
+    const sessionOf = async (client: BaseClient, path: string) => ((await client.sub(path)).value as { session: string }).session
+    try {
+      await provider.register(`${base}/own/:id`, { ...handler, usesSession: true })
+      const first = await sessionOf(one, `${base}/own/1`)
+      const second = await sessionOf(two, `${base}/own/1`)
+      assert.notEqual(first, second)
+      assert.ok(server.sessions.has(first) && server.sessions.has(second))
+      assert.equal(await sessionOf(one, `${base}/own/2`), first)
+      assert.equal(asked.length, 2) // once per session, then cached
+
+      const res = await fetch(`${wsUrl.replace('ws:', 'http:').replace('/ws', '')}${base}/own/1`)
+      assert.deepEqual(await res.json(), { session: 'http' })
+
+      // Without usesSession it isn't told, and one answer serves every session.
+      asked.length = 0
+      await provider.register(`${base}/shared/:id`, handler)
+      await one.get(`${base}/shared/1`)
+      await two.get(`${base}/shared/1`)
+      assert.deepEqual(asked, [undefined])
+    } finally {
+      for (const client of [provider, one, two]) client.close()
+    }
+  })
+}
+
+test('a server handler gets the session, also when a subscription moves to it', async () => {
+  const s = createServer().route('/s/:id', memoryRecordHandler())
+  const url = `ws://127.0.0.1:${(await s.listen(0, '127.0.0.1')).port}/ws`
+  const client = await WebSocketClient.connect({ url })
+  const updates: Update[] = []
+  client.on('update', (u) => updates.push(u))
+  try {
+    await client.sub('/s/1')
+    s.route('/s/1', {
+      normalizeQuery: (_query, { session }) => ({ session: session ?? 'none' }),
+      get: async (ctx) => ({ value: [ctx.query.session, ctx.session], rev: '1' }),
+    })
+    await until(() => updates.length === 1)
+    const [id] = [...s.sessions.keys()]
+    assert.deepEqual(updates[0]!.value, [id, id])
+  } finally {
+    client.close()
+    await s.close()
+  }
+})
+
+test('session ids differ between servers', async () => {
+  const ids: string[] = []
+  for (let i = 0; i < 2; i++) {
+    const s = createServer()
+    const client = await TcpClient.connect({ port: (await s.listenTcp(0, '127.0.0.1')).port })
+    await client.unsub('/x')
+    ids.push(...s.sessions.keys())
+    client.close()
+    await s.close()
+  }
+  assert.equal(new Set(ids).size, 2)
+})
+
 test('client handlers learn nothing about users without shareAuth', async () => {
   const authed = createServer({ auth: bearerAuth({ verify: (token) => users.get(token) ?? null }) })
   const { port } = await authed.listenTcp(0, '127.0.0.1')

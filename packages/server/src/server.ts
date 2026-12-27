@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import FindMyWay from 'find-my-way'
@@ -15,7 +16,7 @@ import {
 import { Hub, type Subscriber, type Target } from './hub.ts'
 import { createHttpHandler } from './http.ts'
 import { Inspection } from './inspect.ts'
-import { RemoteRoute } from './remote.ts'
+import { RemoteRoute, type ProviderOptions } from './remote.ts'
 import type { Session } from './session.ts'
 import { normalizePath, normalizeUrl, parseQuery } from './path.ts'
 import { deriveContext, RequestContext } from './context.ts'
@@ -57,6 +58,8 @@ export interface ExecuteOptions {
   value?: unknown
   auth: unknown
   signal: AbortSignal
+  /** Id of the session making the request, if any. */
+  session?: string
 }
 
 export type ExecuteResult =
@@ -90,6 +93,8 @@ export class RecordServer {
   readonly #closeWebSocket: () => Promise<void>
   readonly #tcp: TcpTransport
   readonly #inspection: Inspection | undefined
+  /** Sets this server's session ids apart from those of an earlier run or another server. */
+  readonly #sessionPrefix = randomUUID().slice(0, 8)
   #lastSessionId = 0
   readonly #mounts: Array<{ prefix: string; listener: http.RequestListener }> = []
 
@@ -152,10 +157,9 @@ export class RecordServer {
   /**
    * A client registers itself as the handler for `pattern`. Several clients
    * may register the same pattern; requests are spread across them.
-   * `normalizesQuery` says that the client's handler has a `normalizeQuery`.
    */
-  async registerRemote(pattern: string, session: Session, auth: unknown, signal: AbortSignal, normalizesQuery = false): Promise<void> {
-    await this.authorize({ op: 'register', path: pattern, params: {}, query: {}, auth, signal })
+  async registerRemote(pattern: string, session: Session, auth: unknown, signal: AbortSignal, options?: ProviderOptions): Promise<void> {
+    await this.authorize({ op: 'register', path: pattern, params: {}, query: {}, auth, signal, session: session.id })
     if (this.#local.has(pattern)) throw new ConflictError(`${pattern} is handled by the server`)
 
     let route = this.#remote.get(pattern)
@@ -167,12 +171,12 @@ export class RecordServer {
         throw new BadRequestError(`Cannot register ${pattern}: ${(err as Error).message}`)
       }
       this.#remote.set(pattern, route)
-      route.add(session, normalizesQuery)
+      route.add(session, options)
       this.#providersChanged(session)
       this.#moveSubscriptions()
       return
     }
-    route.add(session, normalizesQuery)
+    route.add(session, options)
     this.#providersChanged(session)
   }
 
@@ -216,7 +220,7 @@ export class RecordServer {
 
   /** Track a new session; returns its id. Called by the Session constructor. */
   addSession(session: Session): string {
-    const id = String(++this.#lastSessionId)
+    const id = `${this.#sessionPrefix}-${++this.#lastSessionId}`
     this.sessions.set(id, session)
     this.#inspection?.sessionChanged(session)
     return id
@@ -252,7 +256,7 @@ export class RecordServer {
       const store = found?.store as RouteStore | null | undefined
       if (!found || !store || store.handler === topic.handler) continue
       const { signal } = new AbortController()
-      this.hub.move(topic.key, ({ path, auth }) => this.#locate(path, { auth, signal }))
+      this.hub.move(topic.key, ({ path, auth, session }) => this.#locate(path, { auth, signal, session }))
     }
   }
 
@@ -261,7 +265,7 @@ export class RecordServer {
    * may change while the query is normalized and authorized, so this repeats
    * until the handler it found is still the one serving `url`.
    */
-  async #locate(url: string, opts: { auth: unknown; signal: AbortSignal }): Promise<Target> {
+  async #locate(url: string, opts: { auth: unknown; signal: AbortSignal; session?: string }): Promise<Target> {
     for (;;) {
       const { handler, ctx } = this.resolve('sub', url, opts)
       const current = () => (this.router.find('GET', url)?.store as RouteStore | null | undefined)?.handler === handler
@@ -278,13 +282,13 @@ export class RecordServer {
   /** Normalize the query, then authorize: `authorize` sees what the handler will. */
   async #prepare(handler: RecordHandler, ctx: Context): Promise<void> {
     if (handler.normalizeQuery) {
-      const query = handler.normalizeQuery(ctx.query, { auth: ctx.auth })
+      const query = handler.normalizeQuery(ctx.query, { auth: ctx.auth, session: ctx.session })
       ctx.query = query instanceof Promise ? await query : query
     }
     await this.authorize(ctx)
   }
 
-  resolve(op: Op, url: string, opts: { rev?: Rev; auth: unknown; signal: AbortSignal }): ResolvedRoute {
+  resolve(op: Op, url: string, opts: { rev?: Rev; auth: unknown; signal: AbortSignal; session?: string }): ResolvedRoute {
     // find-my-way decodes the URL and handles trailing slashes itself, so the
     // canonical path is only computed if something reads `ctx.path`.
     const found = this.router.find('GET', url)
@@ -301,6 +305,7 @@ export class RecordServer {
       opts.rev,
       opts.auth,
       opts.signal,
+      opts.session,
     )
     return { handler, ctx }
   }
@@ -356,9 +361,9 @@ export class RecordServer {
    * optionally with params filled in: `/orgs/acme/users/:id` lists acme's
    * users of the route `/orgs/:org/users/:id`.
    */
-  async list(path: string, opts: { limit?: number; cursor?: string; auth: unknown; signal: AbortSignal }): Promise<ListPage> {
+  async list(path: string, opts: { limit?: number; cursor?: string; auth: unknown; signal: AbortSignal; session?: string }): Promise<ListPage> {
     const { pattern, handler, params } = this.#resolveList(path)
-    const ctx: Context = { op: 'list', path, params, query: {}, rev: undefined, auth: opts.auth, signal: opts.signal }
+    const ctx: Context = { op: 'list', path, params, query: {}, rev: undefined, auth: opts.auth, signal: opts.signal, session: opts.session }
     await this.authorize(ctx)
     if (!handler.list) throw new MethodNotAllowedError(`The handler for ${pattern} can't list its records`)
     const limit = Math.min(Math.max(Math.trunc(opts.limit ?? DEFAULT_LIST_LIMIT), 1), MAX_LIST_LIMIT)
@@ -405,7 +410,7 @@ export class RecordServer {
    * Subscribe to a record. Returns the current entry (null if it does not
    * exist), and the canonical path and query that updates will carry.
    */
-  async subscribe(url: string, subscriber: Subscriber, opts: { auth: unknown; signal: AbortSignal }): Promise<{ path: string; entry: Entry | null }> {
+  async subscribe(url: string, subscriber: Subscriber, opts: { auth: unknown; signal: AbortSignal; session?: string }): Promise<{ path: string; entry: Entry | null }> {
     const { handler, ctx } = await this.#locate(url, opts)
     const path = normalizeUrl(url)
     const entry = await this.hub.subscribe(ctx, handler, subscriber, path)

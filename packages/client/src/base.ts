@@ -70,8 +70,16 @@ export interface ClientRecordHandler<T = unknown> {
    * `auth` is what the server shares about the requester (`shareAuth` of its
    * AuthenticationHandler), or undefined. To give users different values, put
    * what sets them apart in the result, e.g. `{ user: auth.id }`.
+   *
+   * `session` identifies the requester's connection, if `usesSession` is set.
    */
-  normalizeQuery?(query: Record<string, string>, context: { auth: any }): MaybePromise<Record<string, string>>
+  normalizeQuery?(query: Record<string, string>, context: { auth: any; session: string | undefined }): MaybePromise<Record<string, string>>
+  /**
+   * Set if `normalizeQuery` needs `session`. The server then asks once per
+   * session as well, so leave it out otherwise. `session` is new for every
+   * connection, and undefined for HTTP requests, which have none.
+   */
+  usesSession?: boolean
   /** `null` means the record does not exist. */
   get(ctx: CallContext): MaybePromise<Entry<T> | null>
   put?(ctx: CallContext, value: T): MaybePromise<Entry<T>>
@@ -169,7 +177,7 @@ export abstract class BaseClient {
     // Calls can arrive as soon as the server has registered us, before the reply.
     this.#handlers.set(pattern, handler)
     try {
-      await this.request('register', pattern, handler.normalizeQuery ? { value: { normalizeQuery: true } } : {})
+      await this.request('register', pattern, handler.normalizeQuery ? { value: { normalizeQuery: true, usesSession: handler.usesSession === true } } : {})
     } catch (err) {
       if (this.#handlers.get(pattern) === handler) this.#handlers.delete(pattern)
       throw err
@@ -246,7 +254,8 @@ export abstract class BaseClient {
       const handler = this.#handlers.get(call.pattern)
       if (!handler) throw new NotFoundError(`No handler registered for ${call.pattern}`)
       if (call.op === 'normalize') {
-        const query = handler.normalizeQuery ? await handler.normalizeQuery(call.query, { auth: (call.value as { auth?: unknown } | null)?.auth }) : call.query
+        const { auth, session } = (call.value ?? {}) as { auth?: unknown; session?: string }
+        const query = handler.normalizeQuery ? await handler.normalizeQuery(call.query, { auth, session }) : call.query
         this.sendMessage({ type: 'result', id, ok: true, value: query, rev: null })
         return
       }

@@ -67,7 +67,9 @@ export interface Update {
  * is `{ limit, cursor }` and the result's value a ListPage. `normalize` asks
  * for the normalized form of `query`, returned as the result's value; only
  * clients that registered with `value: { normalizeQuery: true }` get it. Its
- * `value` is `{ auth }` if the server shares the requester's identity.
+ * `value` holds `auth` if the server shares the requester's identity, and
+ * `session`, the id of its session, if the client registered with
+ * `usesSession: true` as well; null if neither.
  */
 export type CallOp = 'get' | 'put' | 'patch' | 'delete' | 'watch' | 'unwatch' | 'list' | 'normalize'
 

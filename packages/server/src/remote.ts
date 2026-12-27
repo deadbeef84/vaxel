@@ -2,6 +2,14 @@ import { RecordError, recordKey, toRecordError, UnavailableError, type CallOp, t
 import type { Session } from './session.ts'
 import type { Context, Entry, ListOptions, NormalizeContext, RecordHandler, Unwatch } from './types.ts'
 
+/** What a client says about its handler when it registers. */
+export interface ProviderOptions {
+  /** It has a `normalizeQuery`. */
+  normalizesQuery?: boolean
+  /** That depends on the requester's session. */
+  usesSession?: boolean
+}
+
 /** One watched record instance, and the provider currently watching it. */
 interface Watch {
   /** The instance's `recordKey`. */
@@ -29,9 +37,11 @@ export class RemoteRoute implements RecordHandler {
 
   /** Providers whose handler normalizes queries. Providers of a pattern are expected to agree. */
   readonly #normalizers = new Set<Session>()
+  /** Those of them that need to know the requester's session. */
+  readonly #sessionUsers = new Set<Session>()
   /** What providers may know about an identity. */
   readonly #shareAuth: (auth: unknown) => unknown
-  /** Normalized queries by the query and shared identity asked for: normalizing depends on nothing else. */
+  /** Normalized queries by the query and what providers were told of the requester: normalizing depends on nothing else. */
   readonly #normalized = new Map<string, Promise<Record<string, string>>>()
 
   constructor(pattern: string, shareAuth: (auth: unknown) => unknown = () => undefined) {
@@ -52,22 +62,25 @@ export class RemoteRoute implements RecordHandler {
     return this.#providers.includes(session)
   }
 
-  add(session: Session, normalizesQuery = false): void {
+  add(session: Session, { normalizesQuery = false, usesSession = false }: ProviderOptions = {}): void {
     if (!this.has(session)) this.#providers.push(session)
     if (normalizesQuery) this.#normalizers.add(session)
     else this.#normalizers.delete(session)
+    if (normalizesQuery && usesSession) this.#sessionUsers.add(session)
+    else this.#sessionUsers.delete(session)
     this.#normalized.clear()
   }
 
-  normalizeQuery(query: Record<string, string>, { auth }: NormalizeContext): Record<string, string> | Promise<Record<string, string>> {
+  normalizeQuery(query: Record<string, string>, { auth, session }: NormalizeContext): Record<string, string> | Promise<Record<string, string>> {
     if (this.#normalizers.size === 0) return query
     // The cache key holds exactly what the provider is sent, so users it can tell apart never share an answer.
-    const shared = JSON.stringify(this.#shareAuth(auth))
+    // The session is only part of it if a provider uses it: otherwise each connection would have to ask anew.
+    const shared = JSON.stringify({ auth: this.#shareAuth(auth), session: this.#sessionUsers.size > 0 ? session : undefined })
     const key = JSON.stringify([recordKey('', query), shared])
     let normalized = this.#normalized.get(key)
     if (!normalized) {
       if (this.#normalized.size >= MAX_NORMALIZED) this.#normalized.clear()
-      const asked = this.#askNormalized(query, shared === undefined ? null : { auth: JSON.parse(shared) as unknown })
+      const asked = this.#askNormalized(query, shared === '{}' ? null : JSON.parse(shared))
       normalized = asked
       this.#normalized.set(key, asked)
       asked.catch(() => {
@@ -77,7 +90,7 @@ export class RemoteRoute implements RecordHandler {
     return normalized
   }
 
-  async #askNormalized(query: Record<string, string>, context: { auth: unknown } | null): Promise<Record<string, string>> {
+  async #askNormalized(query: Record<string, string>, context: unknown): Promise<Record<string, string>> {
     for (const provider of this.#normalizers) {
       try {
         const { value } = await provider.call({ op: 'normalize', pattern: this.pattern, path: this.pattern, params: {}, query, rev: null, value: context })
@@ -102,6 +115,7 @@ export class RemoteRoute implements RecordHandler {
     if (index === -1) return
     this.#providers.splice(index, 1)
     this.#normalizers.delete(session)
+    this.#sessionUsers.delete(session)
 
     const watches = this.#watches.get(session)
     if (!watches) return

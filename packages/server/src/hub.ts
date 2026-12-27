@@ -19,6 +19,8 @@ interface Subscription {
   readonly subscriber: Subscriber
   /** Identity the subscriber subscribed with, to re-authorize it when it moves. */
   readonly auth: unknown
+  /** Session the subscriber subscribed over, to normalize its query again when it moves. */
+  readonly session: string | undefined
   topic?: Topic
   /** Settles when the topic has loaded, or a move has found the next one. Replaced on each step. */
   loading: Promise<void>
@@ -83,7 +85,7 @@ export class Hub {
     if (!own) this.#subscriptions.set(subscriber, (own = new Map()))
     let subscription = own.get(path)
     if (!subscription) {
-      subscription = { path, subscriber, auth: ctx.auth, loading: Promise.resolve(), ready: false, lastRev: undefined, removed: false }
+      subscription = { path, subscriber, auth: ctx.auth, session: ctx.session, loading: Promise.resolve(), ready: false, lastRev: undefined, removed: false }
       own.set(path, subscription)
       this.#attach(subscription, { ctx, handler })
     }
@@ -137,7 +139,7 @@ export class Hub {
    * so they needn't stay together); if it rejects, the subscription ends. The
    * others receive the record's value from the new handler as an update.
    */
-  move(key: string, locate: (subscription: { path: string; auth: unknown }) => Promise<Target>): void {
+  move(key: string, locate: (subscription: { path: string; auth: unknown; session: string | undefined }) => Promise<Target>): void {
     const topic = this.#topics.get(key)
     if (!topic) return
     // Changes made meanwhile are covered by the new handler's initial get.

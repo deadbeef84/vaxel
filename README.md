@@ -62,11 +62,11 @@ interface RecordHandler<T> {
   delete?(ctx): Promise<void>
   watch?(ctx, emit: (entry: Entry<T> | null) => void): Unwatch | Promise<Unwatch>
   list?(ctx, options: { pattern, limit, cursor? }): Promise<{ items: string[]; cursor?: string }>
-  normalizeQuery?(query, { auth }): query | Promise<query> // which queries are the same record, see below
+  normalizeQuery?(query, { auth, session }): query | Promise<query> // which queries are the same record, see below
 }
 ```
 
-- `ctx` carries `op`, `path` (canonical record path), `params` (route params), `query`, `rev` (client's rev, if any), `auth` (identity) and `signal` (aborted when the client goes away).
+- `ctx` carries `op`, `path` (canonical record path), `params` (route params), `query`, `rev` (client's rev, if any), `auth` (identity), `session` (id of the WebSocket or TCP session, undefined for HTTP) and `signal` (aborted when the client goes away).
 - `ctx.path` is computed on first access, so handlers that key on `params` skip path normalization. Because it is a getter, `{ ...ctx }` drops it: use `deriveContext(ctx, { rev })` to copy a context.
 - `put` and `delete` must throw `ConflictError` when `ctx.rev` is set and doesn't match the stored rev.
 - Missing `put`/`delete` makes the operation return `method_not_allowed`. Without `patch`, the server applies an [RFC 7396 merge patch](https://www.rfc-editor.org/rfc/rfc7396) itself: `get`, merge, then `put` guarded by the rev it read.
@@ -111,6 +111,12 @@ server.route('/inbox', {
   ```ts
   bearerAuth({ verify, shareAuth: (user) => ({ id: user.id }) })
   ```
+
+`normalizeQuery` gets a `session` id too, for values that belong to one connection, such as `{ session }`. It is the id shown under [`/_server/sessions`](#inspecting-the-server).
+
+- **It is new for every connection,** so a client that reconnects gets a new instance. It is undefined for HTTP requests, which have no session.
+- **Client handlers** get it only if they set `usesSession: true`, because the server then has to ask them once per session.
+- **It isn't a secret:** don't treat knowing it as proof of anything.
 
 ### Listing
 
@@ -318,7 +324,7 @@ await client.register('/foo/:bar', createRxJSHandler((ctx) => rxjs.of(ctx.params
 - **Writes:** none are supported; they get `method_not_allowed`.
 - **Errors:** if the observable errors, the error is logged, and the next `get` subscribes again.
 
-On the wire, a registered client receives `{ "type": "call", "id", "op", "pattern", "path", "params", "query", "rev", "value" }` (op is get/put/patch/delete/watch, or unwatch with `id: null` and no answer). It answers with `{ "type": "result", "id", "ok": true, "value", "rev" }` or `{ "type": "result", "id", "ok": false, "error": { "code", "message" } }`, and reports watched changes with `{ "type": "change", "path", "value", "rev" }`, where `path` includes the call's query, if it had one, sorted by name and percent-encoded. A client that registers with `"value": { "normalizeQuery": true }` also gets `normalize` calls, and answers with the normalized `query` as `value`. The call's own `value` is `{ "auth" }` if the server has a `shareAuth`, else null.
+On the wire, a registered client receives `{ "type": "call", "id", "op", "pattern", "path", "params", "query", "rev", "value" }` (op is get/put/patch/delete/watch, or unwatch with `id: null` and no answer). It answers with `{ "type": "result", "id", "ok": true, "value", "rev" }` or `{ "type": "result", "id", "ok": false, "error": { "code", "message" } }`, and reports watched changes with `{ "type": "change", "path", "value", "rev" }`, where `path` includes the call's query, if it had one, sorted by name and percent-encoded. A client that registers with `"value": { "normalizeQuery": true }` also gets `normalize` calls, and answers with the normalized `query` as `value`. The call's own `value` holds `auth` if the server has a `shareAuth`, and `session` if the client also registered with `"usesSession": true`; it is null if there is neither.
 
 ## Inspecting the server
 

@@ -62,7 +62,7 @@ interface PendingCall {
  * when the client registered handlers, carries calls to it and its answers back.
  */
 export class Session {
-  /** Unique within the server, never reused. */
+  /** Never reused, not even after a restart. Not a secret: don't treat it as a credential. */
   readonly id: string
   readonly transport: SessionInfo['transport']
   readonly encoding: SessionInfo['encoding']
@@ -202,13 +202,13 @@ export class Session {
       case 'put':
       case 'patch':
       case 'delete': {
-        const result = await server.execute(msg.op, msg.path, { rev, value: msg.value, auth, signal })
+        const result = await server.execute(msg.op, msg.path, { rev, value: msg.value, auth, signal, session: this.id })
         if (result.op === 'delete') return { id, ok: true }
         if (result.op === 'get' && result.unchanged) return { id, ok: true, unchanged: true, rev: result.entry?.rev ?? null }
         return { id, ok: true, value: result.entry?.value ?? null, rev: result.entry?.rev ?? null }
       }
       case 'sub': {
-        const { path, entry } = await server.subscribe(msg.path, this.#subscriber, { auth, signal })
+        const { path, entry } = await server.subscribe(msg.path, this.#subscriber, { auth, signal, session: this.id })
         if (signal.aborted) {
           server.hub.unsubscribe(path, this.#subscriber)
           return undefined
@@ -227,8 +227,11 @@ export class Session {
         return { id, ok: true, path }
       }
       case 'register': {
-        const { normalizeQuery } = (msg.value ?? {}) as { normalizeQuery?: unknown }
-        await server.registerRemote(msg.path, this, auth, signal, normalizeQuery === true)
+        const { normalizeQuery, usesSession } = (msg.value ?? {}) as { normalizeQuery?: unknown; usesSession?: unknown }
+        await server.registerRemote(msg.path, this, auth, signal, {
+          normalizesQuery: normalizeQuery === true,
+          usesSession: usesSession === true,
+        })
         if (signal.aborted) server.unregisterRemote(msg.path, this)
         return { id, ok: true, path: msg.path }
       }
@@ -237,7 +240,7 @@ export class Session {
         return { id, ok: true, path: msg.path }
       }
       case 'list': {
-        const page = await server.list(msg.path, { limit: msg.limit ?? undefined, cursor: msg.cursor ?? undefined, auth, signal })
+        const page = await server.list(msg.path, { limit: msg.limit ?? undefined, cursor: msg.cursor ?? undefined, auth, signal, session: this.id })
         return { id, ok: true, items: page.items, cursor: page.cursor ?? null }
       }
     }

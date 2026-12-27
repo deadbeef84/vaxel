@@ -26,6 +26,8 @@ export interface Context<A = unknown> {
   rev?: Rev
   /** Identity from the AuthenticationHandler (undefined if none configured). */
   auth: A
+  /** Id of the WebSocket or TCP session the request came over; undefined for HTTP. */
+  session?: string
   signal: AbortSignal
 }
 
@@ -56,6 +58,8 @@ export interface AuthenticationHandler<A = unknown> {
 export interface NormalizeContext {
   /** Identity from the AuthenticationHandler (undefined if none configured). */
   auth: unknown
+  /** Id of its WebSocket or TCP session, new for every connection; undefined for HTTP. */
+  session: string | undefined
 }
 
 export type Unwatch = () => void
@@ -78,7 +82,7 @@ export interface RecordHandler<T = unknown> {
    * other methods get as `ctx.query`. Must depend on nothing but its arguments.
    * To give users different values, put what sets them apart in the result,
    * e.g. `{ user: auth.id }`: an instance's subscribers all get the same
-   * value, loaded with the first one's `ctx.auth`.
+   * value, loaded with the first one's `ctx.auth` and `ctx.session`.
    * Without it, every distinct query is an instance (the order of parameters
    * doesn't matter). Return `{}` if the query makes no difference.
    */
