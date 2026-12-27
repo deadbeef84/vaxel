@@ -44,7 +44,7 @@ export interface CallContext {
   pattern: string
   path: string
   params: Record<string, string | undefined>
-  /** Query parameters, as `normalizeQuery` returned them. */
+  /** Query parameters, as `normalizeQuery` returned them; empty without it. */
   query: Record<string, string>
   /** For writes: the rev the writer expects; throw ConflictError if it is stale. */
   rev?: Rev
@@ -64,8 +64,8 @@ export interface ClientRecordHandler<T = unknown> {
    * instance of its own, watched separately, and is what the other methods
    * get as `ctx.query`. The server caches results, so it must depend on
    * nothing but its arguments, and clients sharing a pattern must agree.
-   * Without it, every distinct query is an instance. Return `{}` to ignore
-   * queries.
+   * Without it, the query is ignored: `ctx.query` is empty and there is one
+   * instance per path. Return `query` as it is to tell all queries apart.
    *
    * `auth` is what the server shares about the requester (`shareAuth` of its
    * AuthenticationHandler), if `usesAuth` is set; undefined if the server has
@@ -262,7 +262,7 @@ export abstract class BaseClient {
       const handler = this.#handlers.get(call.pattern)
       if (!handler) throw new NotFoundError(`No handler registered for ${call.pattern}`)
       if (call.op === 'normalize') {
-        const query = handler.normalizeQuery ? await handler.normalizeQuery(call.query, normalizeContext(handler, call.value)) : call.query
+        const query = handler.normalizeQuery ? await handler.normalizeQuery(call.query, normalizeContext(handler, call.value)) : {}
         this.sendMessage({ type: 'result', id, ok: true, value: query, rev: null })
         return
       }

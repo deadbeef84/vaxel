@@ -283,11 +283,13 @@ export class RecordServer {
     }
   }
 
-  /** Normalize the query, then authorize: `authorize` sees what the handler will. */
+  /** Normalize the query (dropping it if the handler doesn't), then authorize: `authorize` sees what the handler will. */
   async #prepare(handler: RecordHandler, ctx: Context): Promise<void> {
     if (handler.normalizeQuery) {
       const query = handler.normalizeQuery(ctx.query, { auth: ctx.auth, session: ctx.session })
       ctx.query = query instanceof Promise ? await query : query
+    } else {
+      ctx.query = {}
     }
     await this.authorize(ctx)
   }

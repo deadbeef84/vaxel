@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import { ConflictError } from '@records/protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
 import { listByPath } from './list.ts'
-import { ignoreQuery } from './query.ts'
+import { keepQuery } from './query.ts'
 
 export interface MemoryRecordHandlerOptions {
   /** Storage key for a request. Default: the record path. With another key, the handler can't `list`. */
@@ -85,6 +85,6 @@ export function memoryRecordHandler<T = unknown>(
   }
   if (!options.key) handler.list = (ctx, list) => listByPath((from, to, limit) => store.keys(from, to, limit), ctx.params, list)
   // A custom key may depend on the query.
-  if (!options.key) handler.normalizeQuery = ignoreQuery
+  if (options.key) handler.normalizeQuery = keepQuery
   return handler
 }

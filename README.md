@@ -75,7 +75,7 @@ interface RecordHandler<T> {
 
 ### Query strings
 
-A path with different queries can be different records: `/weather/oslo?units=f` isn't `/weather/oslo`. The handler decides, with `normalizeQuery`. Each distinct result is one record instance, with its own `watch`, value and subscribers, and it is what the other methods get as `ctx.query`:
+By default the query is ignored: `/users/ada?x=1` is the same record as `/users/ada`, and `ctx.query` is empty. A handler that depends on the query says how with `normalizeQuery`. Each distinct result is one record instance, with its own `watch`, value and subscribers, and it is what the other methods get as `ctx.query`:
 
 ```ts
 server.route('/weather/:city', {
@@ -85,8 +85,8 @@ server.route('/weather/:city', {
 })
 ```
 
-- **Without it**, every distinct query is an instance. The order of parameters never matters.
-- **Return `{}`** if the query makes no difference. The memory, sqlite, CouchDB and MongoDB handlers do, unless they have a custom `key` or `id`.
+- **To tell all queries apart**, use `normalizeQuery: (query) => query`. The order of parameters never matters. Every distinct query a caller sends is then an instance with its own `watch`, so prefer keeping only the parameters you know.
+- **The built-in stores** ignore the query, unless they have a custom `key` or `id`, which may depend on it.
 - **It must depend on nothing but its arguments.** For [client handlers](#client-handlers) the server asks the client once per distinct query (and shared identity, see below) and caches the answer, and clients sharing a pattern must agree.
 - **Writes** are published to the instance they address. If a write changes what other queries return, report that through `watch`.
 - **Subscribers** get updates under the path and query they asked for (parameters sorted), and unsubscribe with the same.

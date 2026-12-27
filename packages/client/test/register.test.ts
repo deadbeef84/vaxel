@@ -40,6 +40,7 @@ for (const [name, connect] of Object.entries(transports)) {
       let unwatched = false
 
       await provider.register(`${prefix}/counter/:id`, {
+        normalizeQuery: (query) => query,
         get: (ctx) => store.get(ctx.path) ?? { value: { id: ctx.params.id, query: ctx.query }, rev: '0' },
         put: (ctx, value) => {
           if (ctx.rev !== undefined && ctx.rev !== (store.get(ctx.path)?.rev ?? '0')) throw new ConflictError()

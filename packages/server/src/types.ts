@@ -20,7 +20,7 @@ export interface Context<A = unknown> {
   readonly path: string
   /** Route params from find-my-way. */
   params: Record<string, string | undefined>
-  /** Query parameters, as the handler's `normalizeQuery` returned them. */
+  /** Query parameters, as the handler's `normalizeQuery` returned them; empty if it has none. */
   query: Record<string, string>
   /** Rev the client currently holds (If-Match / If-None-Match / ws `rev`). */
   rev?: Rev
@@ -84,8 +84,8 @@ export interface RecordHandler<T = unknown> {
    * To give users different values, put what sets them apart in the result,
    * e.g. `{ user: auth.id }`: an instance's subscribers all get the same
    * value, loaded with the first one's `ctx.auth` and `ctx.session`.
-   * Without it, every distinct query is an instance (the order of parameters
-   * doesn't matter). Return `{}` if the query makes no difference.
+   * Without it, the query is ignored: `ctx.query` is empty and there is one
+   * instance per path. Return `query` as it is to tell all queries apart.
    */
   normalizeQuery?(query: Record<string, string>, context: NormalizeContext): Record<string, string> | Promise<Record<string, string>>
   /** `null` means the record does not exist. */

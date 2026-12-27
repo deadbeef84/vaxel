@@ -4,7 +4,7 @@ import { BadRequestError, ConflictError, ForbiddenError, RecordError } from '@re
 import type { Context, Entry, RecordHandler } from '../types.ts'
 import { batched } from './batched.ts'
 import { listByPath } from './list.ts'
-import { ignoreQuery } from './query.ts'
+import { keepQuery } from './query.ts'
 
 export interface CouchdbRecordHandlerOptions {
   /**
@@ -333,7 +333,7 @@ export function couchdbRecordHandler<T extends Record<string, unknown> = Record<
     }
   }
   // A custom id may depend on the query.
-  if (!options.id) handler.normalizeQuery = ignoreQuery
+  if (options.id) handler.normalizeQuery = keepQuery
   return handler
 }
 

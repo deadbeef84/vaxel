@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { ConflictError } from '@records/protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
 import { listByPath } from './list.ts'
-import { ignoreQuery } from './query.ts'
+import { keepQuery } from './query.ts'
 
 export interface SqliteRecordHandlerOptions {
   db: DatabaseSync
@@ -74,6 +74,6 @@ export function sqliteRecordHandler<T = unknown>(options: SqliteRecordHandlerOpt
       listByPath((from, to, limit) => (range.all(from, to, limit) as Array<{ key: string }>).map((row) => row.key), ctx.params, list)
   }
   // A custom key may depend on the query.
-  if (!options.key) handler.normalizeQuery = ignoreQuery
+  if (options.key) handler.normalizeQuery = keepQuery
   return handler
 }

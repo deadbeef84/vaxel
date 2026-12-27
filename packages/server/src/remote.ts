@@ -78,7 +78,7 @@ export class RemoteRoute implements RecordHandler {
   }
 
   normalizeQuery(query: Record<string, string>, { auth, session }: NormalizeContext): Record<string, string> | Promise<Record<string, string>> {
-    if (this.#normalizers.size === 0) return query
+    if (this.#normalizers.size === 0) return {}
     // The cache key holds exactly what the provider is sent, so users it can tell apart never share an answer.
     // Identity and session are only part of it if a provider uses them: otherwise each user or connection would ask anew.
     const shared = JSON.stringify({
@@ -117,7 +117,7 @@ export class RemoteRoute implements RecordHandler {
       }
     }
     if (this.#providers.length === 0) throw new UnavailableError(`No client handles ${this.pattern}`)
-    return query
+    return {}
   }
 
   /**

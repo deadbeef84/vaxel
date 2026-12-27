@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import type { RecordServer } from './server.ts'
 import type { Session } from './session.ts'
 import { listByPath } from './handlers/list.ts'
-import { ignoreQuery } from './handlers/query.ts'
 import type { Entry, RecordHandler } from './types.ts'
 
 type Emit = (entry: Entry | null) => void
@@ -49,7 +48,6 @@ class LiveRecord {
 }
 
 const handler = (record: LiveRecord): RecordHandler => ({
-  normalizeQuery: ignoreQuery,
   get: async () => record.entry(),
   watch: (_ctx, emit) => record.watch(emit),
 })
@@ -81,7 +79,6 @@ export class Inspection {
     server.route(`${prefix}/patterns`, handler(this.#patterns))
     server.route(`${prefix}/sessions`, handler(this.#sessions))
     server.route(`${prefix}/sessions/:id`, {
-      normalizeQuery: ignoreQuery,
       list: (ctx, options) => {
         const paths = [...server.sessions.keys()].map((id) => `${prefix}/sessions/${encodeURIComponent(id)}`).sort()
         return listByPath((from, to, limit) => paths.filter((path) => path >= from && path < to).slice(0, limit), ctx.params, options)

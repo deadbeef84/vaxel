@@ -5,7 +5,7 @@ import type { CallContext, ClientRecordHandler } from './base.ts'
 export interface RxJSHandlerOptions<T> {
   /** Rev for a value. Default: a hash of its JSON, so equal values get equal revs. */
   rev?: (value: T) => string
-  /** Which queries share an observable; see `ClientRecordHandler.normalizeQuery`. Default: equal ones. */
+  /** Which queries share an observable; see `ClientRecordHandler.normalizeQuery`. Default: all of them. */
   normalizeQuery?: ClientRecordHandler['normalizeQuery']
   /** Set if `normalizeQuery` needs the requester's `auth`. */
   usesAuth?: boolean

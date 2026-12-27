@@ -55,10 +55,10 @@ const units = (query: Record<string, string>) => ({ units: (query.units ?? 'c').
 for (const [name, connect] of Object.entries(transports)) {
   const prefix = `/${name.replace(' ', '-')}`
 
-  test(`${name}: without normalizeQuery, every distinct query is an instance`, async () => {
+  test(`${name}: normalizeQuery can tell all queries apart`, async () => {
     const provider = await connect()
     const consumer = await connect()
-    const { handler, emits, log } = echo()
+    const { handler, emits, log } = echo((query) => query)
     const updates: Update[] = []
     consumer.on('update', (u) => updates.push(u))
     try {
@@ -130,6 +130,50 @@ for (const [name, connect] of Object.entries(transports)) {
     }
   })
 }
+
+for (const [name, connect] of Object.entries(transports)) {
+  test(`${name}: without normalizeQuery the query is ignored, without asking`, async () => {
+    const provider = await connect()
+    const consumer = await connect()
+    const { handler, emits, log } = echo()
+    const updates: Update[] = []
+    consumer.on('update', (u) => updates.push(u))
+    try {
+      const path = `/${name.replace(' ', '-')}/ignored/1`
+      await provider.register(path.replace('1', ':id'), handler)
+      assert.deepEqual((await consumer.sub(path)).value, {})
+      const sub = await consumer.sub(`${path}?units=f`)
+      assert.deepEqual(sub.value, {})
+      assert.equal(sub.path, `${path}?units=f`)
+      assert.deepEqual((await consumer.get(`${path}?x=1`)).value, {})
+      assert.deepEqual(log, [`watch ${path}`])
+
+      emits.get(path)!({ value: 'changed', rev: 'r' })
+      await until(() => updates.length === 2)
+      await consumer.put(`${path}?x=1`, 'written')
+      await until(() => updates.length === 4)
+      assert.deepEqual(updates.map((u) => u.path).sort(), [path, path, `${path}?units=f`, `${path}?units=f`])
+    } finally {
+      provider.close()
+      consumer.close()
+    }
+  })
+}
+
+test('server handlers without normalizeQuery ignore the query, custom keys may use it', async () => {
+  const s = createServer()
+    .route('/plain/:id', { get: async (ctx) => ({ value: { ...ctx.query }, rev: '1' }) })
+    .route('/keyed/:id', memoryRecordHandler({ key: (ctx) => `${ctx.params.id} ${ctx.query.v}` }))
+  const base = `http://127.0.0.1:${(await s.listen(0, '127.0.0.1')).port}`
+  try {
+    assert.deepEqual(await (await fetch(`${base}/plain/1?x=1`)).json(), {})
+    await fetch(`${base}/keyed/1?v=1`, { method: 'PUT', body: '"one"' })
+    assert.equal(await (await fetch(`${base}/keyed/1?v=1`)).json(), 'one')
+    assert.equal((await fetch(`${base}/keyed/1?v=2`)).status, 404)
+  } finally {
+    await s.close()
+  }
+})
 
 test('stores ignore the query: a plain write reaches subscribers with one', async () => {
   const client = await WebSocketClient.connect({ url: wsUrl })
