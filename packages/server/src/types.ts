@@ -44,6 +44,18 @@ export interface AuthenticationHandler<A = unknown> {
   authorize?(ctx: Context<A>): boolean | Promise<boolean>
   /** URL parameters that carry credentials. They are removed from HTTP requests' `ctx.query`. */
   credentialParams?: readonly string[]
+  /**
+   * What client handlers' `normalizeQuery` gets to know about an identity, as
+   * JSON, e.g. `(user) => ({ id: user.id })`. Every client that may register
+   * the route sees it, so leave out anything private. Default: nothing.
+   */
+  shareAuth?(auth: A): unknown
+}
+
+/** Who a query is normalized for. */
+export interface NormalizeContext {
+  /** Identity from the AuthenticationHandler (undefined if none configured). */
+  auth: unknown
 }
 
 export type Unwatch = () => void
@@ -63,11 +75,14 @@ export interface RecordHandler<T = unknown> {
    * Optional. Reduce a query to the parameters that matter, e.g. drop unknown
    * ones, fill in defaults, unify spellings. Each distinct result is a record
    * instance of its own, with its own watch and subscribers, and is what the
-   * other methods get as `ctx.query`. Must depend on nothing but `query`.
+   * other methods get as `ctx.query`. Must depend on nothing but its arguments.
+   * To give users different values, put what sets them apart in the result,
+   * e.g. `{ user: auth.id }`: an instance's subscribers all get the same
+   * value, loaded with the first one's `ctx.auth`.
    * Without it, every distinct query is an instance (the order of parameters
    * doesn't matter). Return `{}` if the query makes no difference.
    */
-  normalizeQuery?(query: Record<string, string>): Record<string, string> | Promise<Record<string, string>>
+  normalizeQuery?(query: Record<string, string>, context: NormalizeContext): Record<string, string> | Promise<Record<string, string>>
   /** `null` means the record does not exist. */
   get(ctx: Context): Promise<Entry<T> | null>
   /** Create or replace. If `ctx.rev` is set and stale, throw ConflictError. */

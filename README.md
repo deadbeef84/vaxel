@@ -62,7 +62,7 @@ interface RecordHandler<T> {
   delete?(ctx): Promise<void>
   watch?(ctx, emit: (entry: Entry<T> | null) => void): Unwatch | Promise<Unwatch>
   list?(ctx, options: { pattern, limit, cursor? }): Promise<{ items: string[]; cursor?: string }>
-  normalizeQuery?(query): query | Promise<query>     // which queries are the same record, see below
+  normalizeQuery?(query, { auth }): query | Promise<query> // which queries are the same record, see below
 }
 ```
 
@@ -87,10 +87,30 @@ server.route('/weather/:city', {
 
 - **Without it**, every distinct query is an instance. The order of parameters never matters.
 - **Return `{}`** if the query makes no difference. The memory, sqlite, CouchDB and MongoDB handlers do, unless they have a custom `key` or `id`.
-- **It must depend on nothing but `query`.** For [client handlers](#client-handlers) the server asks the client once and caches the answer, and clients sharing a pattern must agree.
+- **It must depend on nothing but its arguments.** For [client handlers](#client-handlers) the server asks the client once per distinct query (and shared identity, see below) and caches the answer, and clients sharing a pattern must agree.
 - **Writes** are published to the instance they address. If a write changes what other queries return, report that through `watch`.
 - **Subscribers** get updates under the path and query they asked for (parameters sorted), and unsubscribe with the same.
 - `authorize` sees the normalized query. Credentials in the URL (`?token=`) are removed from HTTP requests first; a custom `AuthenticationHandler` names such parameters in `credentialParams`.
+
+#### Different values for different users
+
+`normalizeQuery` also gets the requester's identity. Put what sets users apart in the result, and each gets an instance of their own:
+
+```ts
+server.route('/inbox', {
+  normalizeQuery: (query, { auth }) => ({ user: auth.id }),
+  get: (ctx) => loadInbox(ctx.query.user),
+})
+```
+
+- **Use `ctx.query`, not `ctx.auth`, to pick the value.** Subscribers whose queries normalize alike share one value, loaded with the first one's `ctx.auth`.
+- **Don't let the caller choose.** If you keep other parameters, set the user last: `{ ...query, user: auth.id }`. Otherwise `?user=ada` would make anyone Ada.
+- **Writes** are published to the writer's own instance. Report changes to other users' through `watch`.
+- **Client handlers** are told nothing about users unless you say what, with `shareAuth`. Any client that can register the route sees it, so share only what is needed:
+
+  ```ts
+  bearerAuth({ verify, shareAuth: (user) => ({ id: user.id }) })
+  ```
 
 ### Listing
 
@@ -298,7 +318,7 @@ await client.register('/foo/:bar', createRxJSHandler((ctx) => rxjs.of(ctx.params
 - **Writes:** none are supported; they get `method_not_allowed`.
 - **Errors:** if the observable errors, the error is logged, and the next `get` subscribes again.
 
-On the wire, a registered client receives `{ "type": "call", "id", "op", "pattern", "path", "params", "query", "rev", "value" }` (op is get/put/patch/delete/watch, or unwatch with `id: null` and no answer). It answers with `{ "type": "result", "id", "ok": true, "value", "rev" }` or `{ "type": "result", "id", "ok": false, "error": { "code", "message" } }`, and reports watched changes with `{ "type": "change", "path", "value", "rev" }`, where `path` includes the call's query, if it had one, sorted by name and percent-encoded. A client that registers with `"value": { "normalizeQuery": true }` also gets `normalize` calls, and answers with the normalized `query` as `value`.
+On the wire, a registered client receives `{ "type": "call", "id", "op", "pattern", "path", "params", "query", "rev", "value" }` (op is get/put/patch/delete/watch, or unwatch with `id: null` and no answer). It answers with `{ "type": "result", "id", "ok": true, "value", "rev" }` or `{ "type": "result", "id", "ok": false, "error": { "code", "message" } }`, and reports watched changes with `{ "type": "change", "path", "value", "rev" }`, where `path` includes the call's query, if it had one, sorted by name and percent-encoded. A client that registers with `"value": { "normalizeQuery": true }` also gets `normalize` calls, and answers with the normalized `query` as `value`. The call's own `value` is `{ "auth" }` if the server has a `shareAuth`, else null.
 
 ## Inspecting the server
 

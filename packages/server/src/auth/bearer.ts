@@ -8,6 +8,8 @@ export interface BearerAuthOptions<A> {
   /** Accept `?token=` in the URL (browsers can't set headers on WebSockets). Default true. */
   queryToken?: boolean
   realm?: string
+  /** What client handlers' `normalizeQuery` gets to know about an identity. Default: nothing. */
+  shareAuth?(auth: A): unknown
 }
 
 function readToken(req: AuthRequest, queryToken: boolean): string | null {
@@ -36,6 +38,7 @@ export function bearerAuth<A>(options: BearerAuthOptions<A>): AuthenticationHand
       return identity
     },
     authorize: options.authorize,
+    shareAuth: options.shareAuth,
     credentialParams: queryToken ? ['token'] : [],
   }
 }

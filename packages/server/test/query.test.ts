@@ -180,6 +180,97 @@ test('moving to a handler that normalizes differently regroups subscriptions, an
   }
 })
 
+const users = new Map([
+  ['a', { id: 'ada', email: 'ada@example.com' }],
+  ['b', { id: 'bob', email: 'bob@example.com' }],
+])
+type User = { id: string; email: string }
+
+test('a server handler can give each user their own instance', async () => {
+  const store = memoryRecordHandler({ key: (ctx) => `${ctx.path} ${ctx.query.user}` })
+  const authed = createServer({ auth: bearerAuth({ verify: (token) => users.get(token) ?? null }) }).route('/inbox', {
+    ...store,
+    // Set last, so asking for ?user=ada doesn't make you Ada.
+    normalizeQuery: (query, { auth }) => ({ ...query, user: (auth as User).id }),
+  })
+  const { port } = await authed.listen(0, '127.0.0.1')
+  const url = `ws://127.0.0.1:${port}/ws`
+  const ada = await WebSocketClient.connect({ url, token: 'a' })
+  const bob = await WebSocketClient.connect({ url, token: 'b' })
+  const seen: Array<[string, Update]> = []
+  ada.on('update', (u) => seen.push(['ada', u]))
+  bob.on('update', (u) => seen.push(['bob', u]))
+  try {
+    await ada.sub('/inbox')
+    await bob.sub('/inbox?user=ada')
+    assert.equal(authed.hub.size, 2)
+    await ada.put('/inbox', 'for ada')
+    await until(() => seen.length === 1)
+    await tick(20)
+    // The path is the one asked for: it doesn't reveal the user.
+    assert.deepEqual(seen, [['ada', { type: 'update', path: '/inbox', value: 'for ada', rev: seen[0]![1].rev }]])
+    assert.equal((await bob.get('/inbox?user=ada')).value, null)
+  } finally {
+    ada.close()
+    bob.close()
+    await authed.close()
+  }
+})
+
+for (const encoding of ['json', 'msgpack', 'tcp'] as const) {
+  test(`${encoding}: a client handler can too, knowing only what shareAuth lets it`, async () => {
+    const authed = createServer({
+      auth: bearerAuth<User>({ verify: (token) => users.get(token) ?? null, shareAuth: ({ id }) => ({ id }) }),
+    })
+    const url = `ws://127.0.0.1:${(await authed.listen(0, '127.0.0.1')).port}/ws`
+    const { port } = await authed.listenTcp(0, '127.0.0.1')
+    const connect = (token: string): Promise<BaseClient> =>
+      encoding === 'tcp' ? TcpClient.connect({ port, token }) : WebSocketClient.connect({ url, token, encoding })
+    const [provider, ada, bob] = await Promise.all([connect('a'), connect('a'), connect('b')])
+    const asked: unknown[] = []
+    const updates: Update[] = []
+    ada.on('update', (u) => updates.push(u))
+    bob.on('update', (u) => updates.push(u))
+    const { handler, emits } = echo()
+    try {
+      await provider.register('/mine/:id', {
+        ...handler,
+        normalizeQuery: (query, { auth }) => {
+          asked.push(auth)
+          return { ...query, user: auth.id }
+        },
+      })
+      assert.deepEqual((await ada.sub('/mine/1')).value, { user: 'ada' })
+      assert.deepEqual((await bob.sub('/mine/1')).value, { user: 'bob' })
+      assert.deepEqual((await ada.get('/mine/2')).value, { user: 'ada' }) // cached per user
+      assert.deepEqual(asked, [{ id: 'ada' }, { id: 'bob' }])
+
+      emits.get('/mine/1?user=bob')!({ value: 'for bob', rev: 'r' })
+      await until(() => updates.length === 1)
+      await tick(20)
+      assert.deepEqual(updates, [{ type: 'update', path: '/mine/1', value: 'for bob', rev: 'r' }])
+    } finally {
+      for (const client of [provider, ada, bob]) client.close()
+      await authed.close()
+    }
+  })
+}
+
+test('client handlers learn nothing about users without shareAuth', async () => {
+  const authed = createServer({ auth: bearerAuth({ verify: (token) => users.get(token) ?? null }) })
+  const { port } = await authed.listenTcp(0, '127.0.0.1')
+  const provider = await TcpClient.connect({ port, token: 'a' })
+  const asked: unknown[] = []
+  try {
+    await provider.register('/x/:id', { normalizeQuery: (query, { auth }) => (asked.push(auth), query), get: () => ({ value: 1, rev: '1' }) })
+    await provider.get('/x/1')
+    assert.deepEqual(asked, [undefined])
+  } finally {
+    provider.close()
+    await authed.close()
+  }
+})
+
 test('an error from normalizeQuery fails the request and is not cached', async () => {
   const provider = await TcpClient.connect({ port: tcpPort })
   let result: unknown = 'not a query'

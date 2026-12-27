@@ -63,10 +63,15 @@ export interface ClientRecordHandler<T = unknown> {
    * ones, fill in defaults, unify spellings. Each distinct result is a record
    * instance of its own, watched separately, and is what the other methods
    * get as `ctx.query`. The server caches results, so it must depend on
-   * nothing but `query`, and clients sharing a pattern must agree. Without
-   * it, every distinct query is an instance. Return `{}` to ignore queries.
+   * nothing but its arguments, and clients sharing a pattern must agree.
+   * Without it, every distinct query is an instance. Return `{}` to ignore
+   * queries.
+   *
+   * `auth` is what the server shares about the requester (`shareAuth` of its
+   * AuthenticationHandler), or undefined. To give users different values, put
+   * what sets them apart in the result, e.g. `{ user: auth.id }`.
    */
-  normalizeQuery?(query: Record<string, string>): MaybePromise<Record<string, string>>
+  normalizeQuery?(query: Record<string, string>, context: { auth: any }): MaybePromise<Record<string, string>>
   /** `null` means the record does not exist. */
   get(ctx: CallContext): MaybePromise<Entry<T> | null>
   put?(ctx: CallContext, value: T): MaybePromise<Entry<T>>
@@ -241,7 +246,7 @@ export abstract class BaseClient {
       const handler = this.#handlers.get(call.pattern)
       if (!handler) throw new NotFoundError(`No handler registered for ${call.pattern}`)
       if (call.op === 'normalize') {
-        const query = handler.normalizeQuery ? await handler.normalizeQuery(call.query) : call.query
+        const query = handler.normalizeQuery ? await handler.normalizeQuery(call.query, { auth: (call.value as { auth?: unknown } | null)?.auth }) : call.query
         this.sendMessage({ type: 'result', id, ok: true, value: query, rev: null })
         return
       }

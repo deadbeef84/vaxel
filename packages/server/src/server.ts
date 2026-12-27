@@ -160,7 +160,7 @@ export class RecordServer {
 
     let route = this.#remote.get(pattern)
     if (!route) {
-      route = new RemoteRoute(pattern)
+      route = new RemoteRoute(pattern, (auth) => this.auth?.shareAuth?.(auth))
       try {
         this.router.on('GET', pattern, noop, { handler: route } satisfies RouteStore)
       } catch (err) {
@@ -278,7 +278,7 @@ export class RecordServer {
   /** Normalize the query, then authorize: `authorize` sees what the handler will. */
   async #prepare(handler: RecordHandler, ctx: Context): Promise<void> {
     if (handler.normalizeQuery) {
-      const query = handler.normalizeQuery(ctx.query)
+      const query = handler.normalizeQuery(ctx.query, { auth: ctx.auth })
       ctx.query = query instanceof Promise ? await query : query
     }
     await this.authorize(ctx)

@@ -1,6 +1,6 @@
 import { RecordError, recordKey, toRecordError, UnavailableError, type CallOp, type ListPage } from '@records/protocol'
 import type { Session } from './session.ts'
-import type { Context, Entry, ListOptions, RecordHandler, Unwatch } from './types.ts'
+import type { Context, Entry, ListOptions, NormalizeContext, RecordHandler, Unwatch } from './types.ts'
 
 /** One watched record instance, and the provider currently watching it. */
 interface Watch {
@@ -29,11 +29,14 @@ export class RemoteRoute implements RecordHandler {
 
   /** Providers whose handler normalizes queries. Providers of a pattern are expected to agree. */
   readonly #normalizers = new Set<Session>()
-  /** Normalized queries by the query asked for: normalizing depends on nothing else. */
+  /** What providers may know about an identity. */
+  readonly #shareAuth: (auth: unknown) => unknown
+  /** Normalized queries by the query and shared identity asked for: normalizing depends on nothing else. */
   readonly #normalized = new Map<string, Promise<Record<string, string>>>()
 
-  constructor(pattern: string) {
+  constructor(pattern: string, shareAuth: (auth: unknown) => unknown = () => undefined) {
     this.pattern = pattern
+    this.#shareAuth = shareAuth
   }
 
   get size(): number {
@@ -56,13 +59,15 @@ export class RemoteRoute implements RecordHandler {
     this.#normalized.clear()
   }
 
-  normalizeQuery(query: Record<string, string>): Record<string, string> | Promise<Record<string, string>> {
+  normalizeQuery(query: Record<string, string>, { auth }: NormalizeContext): Record<string, string> | Promise<Record<string, string>> {
     if (this.#normalizers.size === 0) return query
-    const key = recordKey('', query)
+    // The cache key holds exactly what the provider is sent, so users it can tell apart never share an answer.
+    const shared = JSON.stringify(this.#shareAuth(auth))
+    const key = JSON.stringify([recordKey('', query), shared])
     let normalized = this.#normalized.get(key)
     if (!normalized) {
       if (this.#normalized.size >= MAX_NORMALIZED) this.#normalized.clear()
-      const asked = this.#askNormalized(query)
+      const asked = this.#askNormalized(query, shared === undefined ? null : { auth: JSON.parse(shared) as unknown })
       normalized = asked
       this.#normalized.set(key, asked)
       asked.catch(() => {
@@ -72,10 +77,10 @@ export class RemoteRoute implements RecordHandler {
     return normalized
   }
 
-  async #askNormalized(query: Record<string, string>): Promise<Record<string, string>> {
+  async #askNormalized(query: Record<string, string>, context: { auth: unknown } | null): Promise<Record<string, string>> {
     for (const provider of this.#normalizers) {
       try {
-        const { value } = await provider.call({ op: 'normalize', pattern: this.pattern, path: this.pattern, params: {}, query, rev: null, value: null })
+        const { value } = await provider.call({ op: 'normalize', pattern: this.pattern, path: this.pattern, params: {}, query, rev: null, value: context })
         if (!isQuery(value)) throw new RecordError('internal', 500, 'Client handler returned an invalid query')
         return value
       } catch (err) {
