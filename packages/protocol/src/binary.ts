@@ -17,6 +17,7 @@
 //     [REGISTER,     id, pattern]
 //     [UNREGISTER,   id, pattern]
 //     [LIST,         id, pattern, limit?, cursor?]
+//     [ON_DISCONNECT, id, path, rev?, write?]  write: { op, value }, nil cancels
 //     [RESULT,       callId, value, rev]      answer to a CALL
 //     [RESULT_ERROR, callId, code, message]
 //     [CHANGE,       path, value, rev]        a watched record changed
@@ -49,6 +50,7 @@ export const RESULT = 9
 export const RESULT_ERROR = 10
 export const CHANGE = 11
 export const LIST = 12
+export const ON_DISCONNECT = 13
 export const REPLY = 16
 export const ERROR = 17
 export const UPDATE = 18
@@ -71,6 +73,7 @@ export const OP_CODES: Record<RequestOp, number> = {
   register: REGISTER,
   unregister: UNREGISTER,
   list: LIST,
+  onDisconnect: ON_DISCONNECT,
 }
 export const OP_NAMES: Array<RequestOp | undefined> = []
 for (const [op, code] of Object.entries(OP_CODES)) OP_NAMES[code] = op as RequestOp

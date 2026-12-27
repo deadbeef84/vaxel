@@ -13,8 +13,16 @@ export interface Entry<T = unknown> {
 /**
  * Request ops. `register`/`unregister` take a route pattern as `path`; `list`
  * takes one too, optionally with some params filled in (`/orgs/acme/users/:id`).
+ * `onDisconnect` has the server make a write when the connection ends: its
+ * `value` is a DisconnectWrite, or null to cancel the one for `path`.
  */
-export type RequestOp = 'get' | 'put' | 'patch' | 'delete' | 'sub' | 'unsub' | 'register' | 'unregister' | 'list'
+export type RequestOp = 'get' | 'put' | 'patch' | 'delete' | 'sub' | 'unsub' | 'register' | 'unregister' | 'list' | 'onDisconnect'
+
+/** A write for the server to make once the connection has ended. */
+export interface DisconnectWrite {
+  op: 'put' | 'patch' | 'delete'
+  value?: unknown
+}
 
 export interface Request {
   id?: unknown

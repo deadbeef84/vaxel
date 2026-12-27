@@ -137,5 +137,25 @@ function handleConnection(server: RecordServer, ws: WebSocket, socket: Duplex, a
     void session.handle(request)
   })
 
-  ws.on('close', () => session.close())
+  // Browsers and WebSocket libraries answer pings themselves.
+  const { heartbeat } = server.options
+  let alive = true
+  const timer =
+    heartbeat > 0
+      ? setInterval(() => {
+          if (!alive) return ws.terminate()
+          alive = false
+          ws.ping()
+        }, heartbeat).unref()
+      : undefined
+  const seen = () => {
+    alive = true
+  }
+  ws.on('pong', seen)
+  ws.on('message', seen)
+
+  ws.on('close', () => {
+    clearInterval(timer)
+    session.close()
+  })
 }

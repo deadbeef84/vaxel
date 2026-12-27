@@ -7,6 +7,7 @@ import {
   toRecordError,
   type Call,
   type ClientMessage,
+  type DisconnectWrite,
   type End,
   type Entry,
   type ListPage,
@@ -166,6 +167,26 @@ export abstract class BaseClient {
 
   delete(path: string, rev?: Rev) {
     return this.request('delete', path, { rev })
+  }
+
+  /**
+   * Have the server write `path` once this connection has ended, however it
+   * ends: `close()`, a crash or a lost network. There is one write per path;
+   * a later one replaces it. It is made with this client's identity, and lost
+   * if the server crashes. With `rev`, only if the record is still at that rev.
+   *
+   *     await client.onDisconnect('/status/ada').put('offline')
+   *     await client.put('/status/ada', 'online')
+   */
+  onDisconnect(path: string) {
+    const write = (value: DisconnectWrite | null, rev?: Rev) => this.request('onDisconnect', path, { value, rev })
+    return {
+      put: (value: unknown, rev?: Rev) => write({ op: 'put', value }, rev),
+      patch: (patch: unknown, rev?: Rev) => write({ op: 'patch', value: patch }, rev),
+      delete: (rev?: Rev) => write({ op: 'delete' }, rev),
+      /** Forget the write for this path. */
+      cancel: () => write(null),
+    }
   }
 
   /** Subscribe; `update` events follow. Pass the last rev seen to skip an unchanged value. */

@@ -223,6 +223,7 @@ Connect to `/ws` (configurable with `wsPath`). By default every message is JSON,
 { "id": 5, "op": "sub",    "path": "/users/1", "rev": "7" }
 { "id": 6, "op": "unsub",  "path": "/users/1" }
 { "id": 7, "op": "list",   "path": "/users/:id", "limit": 50, "cursor": "…" }
+{ "id": 8, "op": "onDisconnect", "path": "/status/1", "value": { "op": "put", "value": "offline" } } // value null cancels
 
 // replies
 { "id": 1, "ok": true, "value": { "name": "Ada" }, "rev": "8" }
@@ -267,6 +268,7 @@ The same operations are available in a binary encoding: each message is a Messag
 | | `[9 RESULT, callId, value, rev]`, `[10 RESULT_ERROR, callId, code, message]` |
 | | `[11 CHANGE, path, value, rev]` |
 | | `[12 LIST, id, pattern, limit?, cursor?]` |
+| | `[13 ON_DISCONNECT, id, path, rev?, write?]`: `write` is `{ op, value }`, nil cancels |
 | server → client | `[16 REPLY, id, value, rev, flags, path]`: flags bit 0 = unchanged |
 | | `[17 ERROR, id, code, message]` |
 | | `[18 UPDATE, path, value, rev]`: value and rev nil = deleted |
@@ -326,6 +328,29 @@ await client.register('/foo/:bar', createRxJSHandler((ctx) => rxjs.of(ctx.params
 
 On the wire, a registered client receives `{ "type": "call", "id", "op", "pattern", "path", "params", "query", "rev", "value" }` (op is get/put/patch/delete/watch, or unwatch with `id: null` and no answer). It answers with `{ "type": "result", "id", "ok": true, "value", "rev" }` or `{ "type": "result", "id", "ok": false, "error": { "code", "message" } }`, and reports watched changes with `{ "type": "change", "path", "value", "rev" }`, where `path` includes the call's query, if it had one, sorted by name and percent-encoded. A client that registers with `"value": { "normalizeQuery": true }` also gets `normalize` calls, and answers with the normalized `query` as `value`. The call's own `value` holds `auth` (what `shareAuth` returned) if the client also registered with `"usesAuth": true`, and `session` if it did with `"usesSession": true`; it is null if neither.
 
+## On-disconnect writes
+
+A client can leave a write with the server, to be made once its connection has ended, however it ends: `close()`, a crash, or a lost network. Presence is the typical use:
+
+```ts
+await client.onDisconnect('/status/ada').put('offline') // first, so there is no gap
+await client.put('/status/ada', 'online')
+```
+
+- **Writes:** `.put(value, rev?)`, `.patch(patch, rev?)` and `.delete(rev?)`. There is one per path, and a later one replaces it. `.cancel()` removes it.
+- **Authorization:** it is made with the client's identity. It is checked when it is left, so a forbidden or unsupported write is refused right away, and again when it is made. If it fails then, the server logs the error.
+- **Order:** it comes after the client's own writes that were still being made.
+- **Reconnecting:** a client may be back before the server has noticed that its old connection is gone, and the old write would then overwrite the new one's. Pass the `rev` of your own last write to only make it if nobody has written the record since:
+
+  ```ts
+  const { rev } = await client.put('/status/ada', 'online')
+  await client.onDisconnect('/status/ada').put('offline', rev)
+  ```
+
+  Leave one without a `rev` before the first write to cover the moment in between, and leave it again with the new `rev` after each of your own writes to the record.
+- **Lost connections:** the server checks every `heartbeat` ms (a `createServer` option, default 30 s, 0 for never) that clients are still there. WebSocket clients are pinged, and count as disconnected if they haven't answered by the next check. TCP clients are probed by the operating system; if data was on its way to them when they vanished, its own retransmission timeout applies instead, which can be many minutes.
+- **Server restarts:** `server.close()` disconnects everyone, makes these writes and waits for them. They are kept in memory only, so a server that crashes doesn't make them.
+
 ## Inspecting the server
 
 `createServer({ inspect: true })` adds read-only records that describe the server. You can read and subscribe to them like any record, over any transport.
@@ -381,7 +406,7 @@ The UI remembers the server address and encoding in `localStorage`, and the toke
 
 ## Clients
 
-`@records/client` has two clients with the same API: `get`, `put`, `patch`, `delete`, `sub`, `unsub`, `list(pattern, { limit, cursor })` ([listing](#listing)) and the general `request(op, path, { rev, value })`. Each returns the reply (`{ value, rev, unchanged?, path? }`) or rejects with a `RequestError` whose `code` is the protocol error code. Requests are pipelined and matched by id. `on('update', …)` receives subscription updates, `on('end', …)` subscriptions that ended, and `on('close', …)` connection loss, which also rejects pending requests. `register(pattern, handler)` and `unregister(pattern)` make the client a [client handler](#client-handlers).
+`@records/client` has two clients with the same API: `get`, `put`, `patch`, `delete`, `sub`, `unsub`, `list(pattern, { limit, cursor })` ([listing](#listing)), `onDisconnect(path)` ([on-disconnect writes](#on-disconnect-writes)) and the general `request(op, path, { rev, value })`. Each returns the reply (`{ value, rev, unchanged?, path? }`) or rejects with a `RequestError` whose `code` is the protocol error code. Requests are pipelined and matched by id. `on('update', …)` receives subscription updates, `on('end', …)` subscriptions that ended, and `on('close', …)` connection loss, which also rejects pending requests. `register(pattern, handler)` and `unregister(pattern)` make the client a [client handler](#client-handlers).
 
 ```ts
 import { TcpClient, WebSocketClient } from '@records/client'

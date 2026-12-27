@@ -1,10 +1,12 @@
 import {
   BadRequestError,
+  ConflictError,
   errorFromCode,
   TimeoutError,
   toRecordError,
   UnavailableError,
   type Call,
+  type DisconnectWrite,
   type ErrorReply,
   type Message,
   type Reply,
@@ -16,7 +18,8 @@ import { normalizeUrl } from './path.ts'
 import type { RecordServer } from './server.ts'
 import type { Entry } from './types.ts'
 
-const OPS = new Set<string>(['get', 'put', 'patch', 'delete', 'sub', 'unsub', 'register', 'unregister', 'list'])
+const OPS = new Set<string>(['get', 'put', 'patch', 'delete', 'sub', 'unsub', 'register', 'unregister', 'list', 'onDisconnect'])
+const WRITE_OPS = new Set<unknown>(['put', 'patch', 'delete'])
 
 export function validateRequest(msg: unknown): Request {
   if (typeof msg !== 'object' || msg === null) throw new BadRequestError('Message must be an object')
@@ -33,6 +36,14 @@ export function errorReply(id: unknown, err: unknown): ErrorReply {
   const error = toRecordError(err)
   if (error.status === 500) console.error(err)
   return { id, ok: false, error: { code: error.code, message: error.message } }
+}
+
+function validateDisconnectWrite(value: unknown): DisconnectWrite | null {
+  if (value === null || value === undefined) return null
+  if (typeof value !== 'object' || !WRITE_OPS.has((value as DisconnectWrite).op)) {
+    throw new BadRequestError('value must be { op: "put" | "patch" | "delete", value }, or null to cancel')
+  }
+  return value as DisconnectWrite
 }
 
 /** What a client handler answered: the record's value and rev (rev null = no record). */
@@ -74,6 +85,10 @@ export class Session {
   readonly #controller = new AbortController()
   readonly #subscriptions = new Set<string>()
   readonly #subscriber: Subscriber
+  /** Writes to make once the connection has ended, by path. */
+  readonly #disconnectWrites = new Map<string, DisconnectWrite & { rev: Rev | undefined }>()
+  /** Writes being made for the client. */
+  readonly #writing = new Set<Promise<unknown>>()
   #nextCallId = 1
   readonly #calls = new Map<number, PendingCall>()
   /** Record instances (see `recordKey`) this client handler watches, to the emit function of their topic. */
@@ -157,6 +172,7 @@ export class Session {
   }
 
   close(): void {
+    if (this.#controller.signal.aborted) return
     this.#controller.abort()
     for (const path of this.#subscriptions) this.#server.hub.unsubscribe(path, this.#subscriber)
     this.#subscriptions.clear()
@@ -170,6 +186,26 @@ export class Session {
     this.#server.dropProvider(this)
     this.#watches.clear()
     this.#server.removeSession(this)
+
+    // Now that it no longer serves records itself, so none of these are sent to it.
+    for (const [path, write] of this.#disconnectWrites) this.#writeDisconnected(path, write)
+    this.#disconnectWrites.clear()
+  }
+
+  /** Make an on-disconnect write, once the client's own writes are done so that it comes last. */
+  #writeDisconnected(path: string, { op, value, rev }: DisconnectWrite & { rev: Rev | undefined }): void {
+    const { signal } = new AbortController()
+    const write = async () => {
+      await Promise.allSettled(this.#writing)
+      try {
+        await this.#server.execute(op, path, { rev, value, auth: this.#auth, signal, session: this.id })
+      } catch (err) {
+        // With a rev, a conflict just means that somebody has written the record since.
+        if (rev !== undefined && err instanceof ConflictError) return
+        console.error(`On-disconnect ${op} of ${path} failed`, err)
+      }
+    }
+    this.#server.finishBeforeClose(write())
   }
 
   #onResult(msg: Record<string, unknown>): void {
@@ -202,7 +238,13 @@ export class Session {
       case 'put':
       case 'patch':
       case 'delete': {
-        const result = await server.execute(msg.op, msg.path, { rev, value: msg.value, auth, signal, session: this.id })
+        const running = server.execute(msg.op, msg.path, { rev, value: msg.value, auth, signal, session: this.id })
+        if (msg.op !== 'get') {
+          this.#writing.add(running)
+          const done = () => this.#writing.delete(running)
+          running.then(done, done)
+        }
+        const result = await running
         if (result.op === 'delete') return { id, ok: true }
         if (result.op === 'get' && result.unchanged) return { id, ok: true, unchanged: true, rev: result.entry?.rev ?? null }
         return { id, ok: true, value: result.entry?.value ?? null, rev: result.entry?.rev ?? null }
@@ -239,6 +281,20 @@ export class Session {
       case 'unregister': {
         server.unregisterRemote(msg.path, this)
         return { id, ok: true, path: msg.path }
+      }
+      case 'onDisconnect': {
+        const path = normalizeUrl(msg.path)
+        const write = validateDisconnectWrite(msg.value)
+        if (!write) {
+          this.#disconnectWrites.delete(path)
+          return { id, ok: true, path }
+        }
+        await server.checkWrite(write.op, path, { rev, value: write.value, auth, signal, session: this.id })
+        const { op, value } = write
+        // It may have disconnected meanwhile.
+        if (signal.aborted) this.#writeDisconnected(path, { op, value, rev })
+        else this.#disconnectWrites.set(path, { op, value, rev })
+        return { id, ok: true, path }
       }
       case 'list': {
         const page = await server.list(msg.path, { limit: msg.limit ?? undefined, cursor: msg.cursor ?? undefined, auth, signal, session: this.id })

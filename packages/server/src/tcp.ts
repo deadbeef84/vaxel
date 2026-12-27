@@ -41,6 +41,9 @@ export function createTcpTransport(server: RecordServer): TcpTransport {
 
 function handleSocket(server: RecordServer, socket: net.Socket): void {
   socket.setNoDelay(true)
+  const { heartbeat } = server.options
+  // Probes from the OS. (Interval and count need Node 26.4; before, the OS defaults apply.)
+  if (heartbeat > 0) socket.setKeepAlive(true, Math.max(heartbeat, 1000), Math.max(heartbeat / 2, 1000), 3)
   socket.on('error', () => {})
 
   const batch = corkPerTick(socket)

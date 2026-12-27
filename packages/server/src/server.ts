@@ -33,6 +33,12 @@ export interface ServerOptions {
   /** How long to wait for a client handler's answer, in ms. Default 10 s. */
   callTimeout?: number
   /**
+   * How often to check that WebSocket and TCP clients are still there, in ms,
+   * so that one that lost its network counts as disconnected (after two to
+   * three times this). 0 turns it off. Default 30 s.
+   */
+  heartbeat?: number
+  /**
    * Serve read-only records describing the server: `/_server/patterns`,
    * `/_server/sessions` and `/_server/sessions/:id` (or under `prefix`). They
    * show remote addresses and identities, so they are off by default, and
@@ -96,6 +102,8 @@ export class RecordServer {
   /** Sets this server's session ids apart from those of an earlier run or another server. */
   readonly #sessionPrefix = randomUUID().slice(0, 8)
   #lastSessionId = 0
+  /** On-disconnect writes in progress. */
+  readonly #finishing = new Set<Promise<void>>()
   readonly #mounts: Array<{ prefix: string; listener: http.RequestListener }> = []
 
   constructor(options: ServerOptions = {}) {
@@ -104,6 +112,7 @@ export class RecordServer {
       wsPath: options.wsPath ?? '/ws',
       bodyLimit: options.bodyLimit ?? 1024 * 1024,
       callTimeout: options.callTimeout ?? 10_000,
+      heartbeat: options.heartbeat ?? 30_000,
     }
     this.http = http.createServer(createHttpHandler(this))
     this.#closeWebSocket = attachWebSocket(this)
@@ -330,6 +339,19 @@ export class RecordServer {
     }
   }
 
+  /** Fail like `execute()` would if the write isn't allowed or supported, without making it. */
+  async checkWrite(op: Exclude<CrudOp, 'get'>, url: string, opts: ExecuteOptions): Promise<void> {
+    const { handler, ctx } = this.resolve(op, url, opts)
+    await this.#prepare(handler, ctx)
+    if (!(op === 'patch' ? (handler.patch ?? handler.put) : handler[op])) throw new MethodNotAllowedError()
+  }
+
+  /** Have `close()` wait for `work`, which must not reject. */
+  finishBeforeClose(work: Promise<void>): void {
+    this.#finishing.add(work)
+    void work.then(() => this.#finishing.delete(work))
+  }
+
   /** Run a CRUD operation. Shared by the HTTP and WebSocket transports. */
   async execute(op: CrudOp, url: string, opts: ExecuteOptions): Promise<ExecuteResult> {
     const { handler, ctx } = this.resolve(op, url, opts)
@@ -458,8 +480,12 @@ export class RecordServer {
     })
   }
 
+  /** Disconnect everyone, make their on-disconnect writes, and stop listening. */
   async close(): Promise<void> {
     await Promise.all([this.#closeWebSocket(), this.#tcp.close()])
+    // Usually closed by now, but their sockets' close events needn't have come yet.
+    for (const session of this.sessions.values()) session.close()
+    while (this.#finishing.size > 0) await Promise.all(this.#finishing)
     this.hub.close()
     if (!this.http.listening) return
     await new Promise<void>((resolve, reject) => {
