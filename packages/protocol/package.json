@@ -3,6 +3,11 @@
   "version": "0.1.0",
   "description": "Wire protocol shared by @deadbeef84/vaxel-server and @deadbeef84/vaxel-client: message types, error codes, MessagePack codec and TCP framing",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deadbeef84/vaxel.git",
+    "directory": "packages/protocol"
+  },
   "type": "module",
   "exports": {
     ".": {

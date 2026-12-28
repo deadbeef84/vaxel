@@ -3,6 +3,11 @@
   "version": "0.1.0",
   "description": "Web UI for @deadbeef84/vaxel-server: browse and edit records, and watch patterns and sessions",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deadbeef84/vaxel.git",
+    "directory": "packages/ui"
+  },
   "type": "module",
   "exports": {
     ".": {

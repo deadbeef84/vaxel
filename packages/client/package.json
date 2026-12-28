@@ -3,6 +3,11 @@
   "version": "0.1.0",
   "description": "Clients for @deadbeef84/vaxel-server: TCP (Node) and WebSocket (browsers and Node)",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deadbeef84/vaxel.git",
+    "directory": "packages/client"
+  },
   "type": "module",
   "exports": {
     ".": {
