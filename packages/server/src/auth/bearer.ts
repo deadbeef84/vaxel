@@ -1,4 +1,4 @@
-import { UnauthorizedError } from '@records/protocol'
+import { UnauthorizedError } from '@deadbeef84/vaxel-protocol'
 import type { AuthenticationHandler, AuthRequest, Context } from '../types.ts'
 
 export interface BearerAuthOptions<A> {
@@ -26,7 +26,7 @@ function readToken(req: AuthRequest, queryToken: boolean): string | null {
 }
 
 export function bearerAuth<A>(options: BearerAuthOptions<A>): AuthenticationHandler<A> {
-  const challenge = `Bearer realm="${options.realm ?? 'records'}"`
+  const challenge = `Bearer realm="${options.realm ?? 'vaxel'}"`
   const queryToken = options.queryToken ?? true
 
   return {

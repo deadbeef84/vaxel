@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
-import { createServer } from '@records/server'
+import { createServer } from '@deadbeef84/vaxel-server'
 import { ConflictError, RequestError, TcpClient, WebSocketClient, type BaseClient, type Entry, type Update } from '../src/index.ts'
 
 const server = createServer()

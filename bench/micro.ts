@@ -15,7 +15,7 @@ import {
   sqliteRecordHandler,
   type Context,
   type Subscriber,
-} from '@records/server'
+} from '@deadbeef84/vaxel-server'
 
 const { values } = parseArgs({ options: { filter: { type: 'string' } } })
 

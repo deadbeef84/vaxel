@@ -1,4 +1,4 @@
-import { RecordError, recordKey, toRecordError, UnavailableError, type CallOp, type ListPage } from '@records/protocol'
+import { RecordError, recordKey, toRecordError, UnavailableError, type CallOp, type ListPage } from '@deadbeef84/vaxel-protocol'
 import type { Session } from './session.ts'
 import type { Context, Entry, ListOptions, NormalizeContext, RecordHandler, Unwatch } from './types.ts'
 

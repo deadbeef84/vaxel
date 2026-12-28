@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { BadRequestError, MethodNotAllowedError, PayloadTooLargeError, toRecordError, UnauthorizedError } from '@records/protocol'
+import { BadRequestError, MethodNotAllowedError, PayloadTooLargeError, toRecordError, UnauthorizedError } from '@deadbeef84/vaxel-protocol'
 import type { CrudOp, RecordServer } from './server.ts'
 import { omitParams } from './path.ts'
 import type { Rev } from './types.ts'

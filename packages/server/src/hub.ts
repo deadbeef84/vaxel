@@ -1,5 +1,5 @@
 import { deriveContext } from './context.ts'
-import { recordKey, toRecordError, type RecordError } from '@records/protocol'
+import { recordKey, toRecordError, type RecordError } from '@deadbeef84/vaxel-protocol'
 import type { Context, Entry, RecordHandler, Rev, Unwatch, Update } from './types.ts'
 
 export interface Subscriber {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { ConflictError } from '@records/protocol'
+import { ConflictError } from '@deadbeef84/vaxel-protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
 import { listByPath } from './list.ts'
 import { keepQuery } from './query.ts'

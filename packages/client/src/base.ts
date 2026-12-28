@@ -16,7 +16,7 @@ import {
   type RequestOp,
   type Rev,
   type Update,
-} from '@records/protocol'
+} from '@deadbeef84/vaxel-protocol'
 
 export interface RequestOptions {
   /** Rev the client holds: "unchanged" for get/sub, a precondition for writes. */
@@ -56,7 +56,7 @@ type MaybePromise<T> = T | Promise<T>
 /**
  * A record handler that runs in the client, registered with `register()`.
  * Same contract as the server's RecordHandler; throw a RecordError (e.g.
- * ConflictError, from @records/protocol) to answer with that error code.
+ * ConflictError, from @deadbeef84/vaxel-protocol) to answer with that error code.
  */
 export interface ClientRecordHandler<T = unknown> {
   /**

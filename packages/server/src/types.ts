@@ -1,5 +1,5 @@
 import type { IncomingHttpHeaders } from 'node:http'
-import type { Entry, ListPage, RecordError, Rev, Update } from '@records/protocol'
+import type { Entry, ListPage, RecordError, Rev, Update } from '@deadbeef84/vaxel-protocol'
 
 export type { Entry, ListPage, Rev, Update }
 

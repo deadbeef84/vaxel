@@ -1,11 +1,11 @@
 // A record server with something to look at, serving the UI at /_ui/:
 //
-//   npm run build -w @records/ui && npm run demo -w @records/ui
+//   npm run build -w @deadbeef84/vaxel-ui && npm run demo -w @deadbeef84/vaxel-ui
 //
 // then open http://localhost:3000/_ui/
 
-import { WebSocketClient } from '@records/client'
-import { createServer, memoryRecordHandler } from '@records/server'
+import { WebSocketClient } from '@deadbeef84/vaxel-client'
+import { createServer, memoryRecordHandler } from '@deadbeef84/vaxel-server'
 import { mountUi } from '../src/index.ts'
 
 const server = createServer({ inspect: true })

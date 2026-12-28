@@ -1,6 +1,6 @@
 import http from 'node:http'
 import https from 'node:https'
-import { BadRequestError, ConflictError, ForbiddenError, RecordError } from '@records/protocol'
+import { BadRequestError, ConflictError, ForbiddenError, RecordError } from '@deadbeef84/vaxel-protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
 import { batched } from './batched.ts'
 import { listByPath } from './list.ts'

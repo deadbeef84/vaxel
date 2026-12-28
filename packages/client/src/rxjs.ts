@@ -1,5 +1,5 @@
 import type { Observable, Subscription } from 'rxjs'
-import { recordKey, type Entry } from '@records/protocol'
+import { recordKey, type Entry } from '@deadbeef84/vaxel-protocol'
 import type { CallContext, ClientRecordHandler } from './base.ts'
 
 export interface RxJSHandlerOptions<T> {

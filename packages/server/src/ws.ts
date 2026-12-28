@@ -11,7 +11,7 @@ import {
   WS_SUBPROTOCOL,
   type Message,
   type Update,
-} from '@records/protocol'
+} from '@deadbeef84/vaxel-protocol'
 import { corkPerTick } from './cork.ts'
 import { normalizePath } from './path.ts'
 import type { RecordServer } from './server.ts'

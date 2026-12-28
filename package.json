@@ -1,7 +1,8 @@
 {
-  "name": "records",
+  "name": "vaxel",
   "private": true,
   "description": "Real-time record server and clients: path-routed records with pluggable storage and subscriptions",
+  "license": "MIT",
   "type": "module",
   "workspaces": [
     "packages/protocol",
@@ -15,13 +16,13 @@
   "scripts": {
     "test": "npm test --workspaces",
     "typecheck": "tsc --noEmit && tsc --noEmit -p packages/ui/app",
-    "example": "npm run example -w @records/server",
-    "bench": "node --conditions=@records/source bench/micro.ts && node --conditions=@records/source bench/http.ts && node --conditions=@records/source bench/realtime.ts",
-    "bench:micro": "node --conditions=@records/source bench/micro.ts",
-    "bench:http": "node --conditions=@records/source bench/http.ts",
-    "bench:realtime": "node --conditions=@records/source bench/realtime.ts",
+    "example": "npm run example -w @deadbeef84/vaxel-server",
+    "bench": "node --conditions=@deadbeef84/vaxel-source bench/micro.ts && node --conditions=@deadbeef84/vaxel-source bench/http.ts && node --conditions=@deadbeef84/vaxel-source bench/realtime.ts",
+    "bench:micro": "node --conditions=@deadbeef84/vaxel-source bench/micro.ts",
+    "bench:http": "node --conditions=@deadbeef84/vaxel-source bench/http.ts",
+    "bench:realtime": "node --conditions=@deadbeef84/vaxel-source bench/realtime.ts",
     "build": "npm run build --workspaces",
-    "build:ui": "npm run build:app -w @records/ui"
+    "build:ui": "npm run build:app -w @deadbeef84/vaxel-ui"
   },
   "devDependencies": {
     "@types/autocannon": "^7.12.7",

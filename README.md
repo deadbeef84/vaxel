@@ -1,9 +1,9 @@
-# records
+# Växel
 
 A real-time record server and its clients. Records are addressed by path, like a web server, and each route is served by a **`RecordHandler`** that can be backed by any store. Clients read and write records over HTTP, WebSocket or a binary TCP protocol, and can subscribe to records to get every change pushed to them.
 
 ```ts
-import { createServer, memoryRecordHandler, bearerAuth } from '@records/server'
+import { createServer, memoryRecordHandler, bearerAuth } from '@deadbeef84/vaxel-server'
 
 const server = createServer({ auth: bearerAuth({ verify: (token) => lookupUser(token) }) })
 server.route('/users/:id', memoryRecordHandler())
@@ -11,7 +11,7 @@ await server.listen(3000)
 ```
 
 ```ts
-import { WebSocketClient } from '@records/client/ws'
+import { WebSocketClient } from '@deadbeef84/vaxel-client/ws'
 
 const client = await WebSocketClient.connect({ url: 'ws://localhost:3000/ws', token, encoding: 'msgpack' })
 client.on('update', ({ path, value }) => render(path, value))
@@ -24,10 +24,10 @@ An npm workspace with four packages:
 
 | Package | Contents |
 |---|---|
-| [`@records/server`](packages/server) | `createServer`, record and authentication handlers, the HTTP, WebSocket and TCP transports, the subscription hub. Node only. |
-| [`@records/client`](packages/client) | `WebSocketClient` (JSON or MessagePack, standard WebSocket API, so browsers and Node) and `TcpClient` (Node). `@records/client/ws` is the browser-safe entry point without the TCP client. |
-| [`@records/protocol`](packages/protocol) | What both sides share: message types, error classes and codes, the MessagePack encoding and TCP framing. |
-| [`@records/ui`](packages/ui) | A [web UI](#web-ui) (React, built with Vite) for browsing and editing records and watching patterns and sessions, mountable on the server or standalone. |
+| [`@deadbeef84/vaxel-server`](packages/server) | `createServer`, record and authentication handlers, the HTTP, WebSocket and TCP transports, the subscription hub. Node only. |
+| [`@deadbeef84/vaxel-client`](packages/client) | `WebSocketClient` (JSON or MessagePack, standard WebSocket API, so browsers and Node) and `TcpClient` (Node). `@deadbeef84/vaxel-client/ws` is the browser-safe entry point without the TCP client. |
+| [`@deadbeef84/vaxel-protocol`](packages/protocol) | What both sides share: message types, error classes and codes, the MessagePack encoding and TCP framing. |
+| [`@deadbeef84/vaxel-ui`](packages/ui) | A [web UI](#web-ui) (React, built with Vite) for browsing and editing records and watching patterns and sessions, mountable on the server or standalone. |
 
 The packages are TypeScript source, run directly by Node's type stripping, so development needs no build step (except for the web UI's browser app). For npm they are compiled to JavaScript, see [Publishing](#publishing). Benchmarks live in [`bench/`](bench) at the root.
 
@@ -146,11 +146,11 @@ Built-in handlers:
   - **Watch:** follows the database's `_changes` feed, so subscribers also see changes made by other CouchDB clients and by replication. One feed per handler runs while anything is watched, and it reconnects from its last sequence number if the connection drops.
   - **Setup:** credentials in `url` are sent as basic auth, and the database is created on first use unless `create: false`.
   - **Tests:** they run against `COUCHDB_URL` (e.g. `http://admin:secret@127.0.0.1:5984`) and are skipped without it.
-- `mongodbRecordHandler({ collection, id?, revField?, maxBatchSize? })` from `@records/server/mongodb`: MongoDB documents in a `Collection` you pass in. It needs the `mongodb` driver (7.x) installed alongside the server.
+- `mongodbRecordHandler({ collection, id?, revField?, maxBatchSize? })` from `@deadbeef84/vaxel-server/mongodb`: MongoDB documents in a `Collection` you pass in. It needs the `mongodb` driver (7.x) installed alongside the server.
 
   ```ts
   import { MongoClient } from 'mongodb'
-  import { mongodbRecordHandler } from '@records/server/mongodb'
+  import { mongodbRecordHandler } from '@deadbeef84/vaxel-server/mongodb'
 
   const mongo = await MongoClient.connect('mongodb://localhost:27017/?replicaSet=rs0')
   server.route('/users/:id', mongodbRecordHandler({ collection: mongo.db('app').collection('users') }))
@@ -297,7 +297,7 @@ await provider.register('/weather/:city', {
 })
 ```
 
-- **Contract:** a `ClientRecordHandler` has the `RecordHandler` shape: `get(ctx)` and optional `put`, `patch`, `delete`, `watch`, `list(ctx, { limit, cursor })` and [`normalizeQuery(query)`](#query-strings), sync or async. `ctx` has `op`, `pattern`, `path`, `params`, `query` and the caller's `rev`. Throw a `RecordError`, such as `ConflictError` from `@records/client`, to answer with that code. Any other error becomes `internal`, and a missing `put` or `delete` becomes `method_not_allowed`. Without `patch` the client does get, merge patch, then put.
+- **Contract:** a `ClientRecordHandler` has the `RecordHandler` shape: `get(ctx)` and optional `put`, `patch`, `delete`, `watch`, `list(ctx, { limit, cursor })` and [`normalizeQuery(query)`](#query-strings), sync or async. `ctx` has `op`, `pattern`, `path`, `params`, `query` and the caller's `rev`. Throw a `RecordError`, such as `ConflictError` from `@deadbeef84/vaxel-client`, to answer with that code. Any other error becomes `internal`, and a missing `put` or `delete` becomes `method_not_allowed`. Without `patch` the client does get, merge patch, then put.
 - **Watch:** the server calls `watch` when a path gets its first subscriber, and the returned function when the last one leaves. Changes passed to `emit` reach subscribers, deduplicated by rev, like a server-side handler's. Without `watch`, subscribers only see writes made through the server.
 - **Several clients per pattern:** any number of clients may register the same pattern. Requests and watches are spread across them round-robin.
 - **When a client goes away** (disconnect or `unregister`):
@@ -310,11 +310,11 @@ await provider.register('/weather/:city', {
 
 ### Observables as records
 
-`createRxJSHandler` from `@records/client/rxjs` turns an observable per path and query into a read-only client handler. It needs `rxjs` 7 installed alongside the client.
+`createRxJSHandler` from `@deadbeef84/vaxel-client/rxjs` turns an observable per path and query into a read-only client handler. It needs `rxjs` 7 installed alongside the client.
 
 ```ts
 import * as rxjs from 'rxjs'
-import { createRxJSHandler } from '@records/client/rxjs'
+import { createRxJSHandler } from '@deadbeef84/vaxel-client/rxjs'
 
 await client.register('/foo/:bar', createRxJSHandler((ctx) => rxjs.of(ctx.params.bar)))
 ```
@@ -379,17 +379,17 @@ const server = createServer({
 
 ## Web UI
 
-`@records/ui` is a browser app for looking at a running server:
+`@deadbeef84/vaxel-ui` is a browser app for looking at a running server:
 
 - **Records:** open any path and watch its value live, with its rev and recent changes. A pattern with a param left open, such as `/users/:id`, lists the route's records instead. You can edit it as JSON, create it or delete it. A save sends the rev you started from, so if someone else changed the record meanwhile you get a conflict, with the option to overwrite. Pick a pattern from the list and the UI selects its first `:param` for you to type over.
 - **Patterns** and **Sessions:** the [inspection records](#inspecting-the-server), live. A session's page lists its subscriptions, linked to the records.
 
-It talks to the server over the WebSocket with `@records/client`, with an optional bearer token and either encoding. Build it once with `npm run build:ui`, then serve it in one of two ways.
+It talks to the server over the WebSocket with `@deadbeef84/vaxel-client`, with an optional bearer token and either encoding. Build it once with `npm run build:ui`, then serve it in one of two ways.
 
 **From the record server**, at `/_ui/`. `server.mount(prefix, listener)` hands that prefix to the UI instead of the records:
 
 ```ts
-import { mountUi } from '@records/ui'
+import { mountUi } from '@deadbeef84/vaxel-ui'
 
 const server = createServer({ inspect: true })
 mountUi(server) // http://localhost:3000/_ui/
@@ -401,16 +401,16 @@ mountUi(server) // http://localhost:3000/_ui/
 node packages/ui/src/cli.ts --server ws://localhost:3000/ws --port 4000
 ```
 
-To work on it, `npm run demo -w @records/ui` starts a server with sample records, a ticking clock and a client handler, with the UI at `http://localhost:3000/_ui/`. `npm run dev -w @records/ui` runs Vite's dev server against `RECORDS_WS_URL`.
+To work on it, `npm run demo -w @deadbeef84/vaxel-ui` starts a server with sample records, a ticking clock and a client handler, with the UI at `http://localhost:3000/_ui/`. `npm run dev -w @deadbeef84/vaxel-ui` runs Vite's dev server against `VAXEL_WS_URL`.
 
 The UI remembers the server address and encoding in `localStorage`, and the token only in `sessionStorage`, for the tab's lifetime.
 
 ## Clients
 
-`@records/client` has two clients with the same API: `get`, `put`, `patch`, `delete`, `sub`, `unsub`, `list(pattern, { limit, cursor })` ([listing](#listing)), `onDisconnect(path)` ([on-disconnect writes](#on-disconnect-writes)) and the general `request(op, path, { rev, value })`. Each returns the reply (`{ value, rev, unchanged?, path? }`) or rejects with a `RequestError` whose `code` is the protocol error code. Requests are pipelined and matched by id. `on('update', …)` receives subscription updates, `on('end', …)` subscriptions that ended, and `on('close', …)` connection loss, which also rejects pending requests. `register(pattern, handler)` and `unregister(pattern)` make the client a [client handler](#client-handlers).
+`@deadbeef84/vaxel-client` has two clients with the same API: `get`, `put`, `patch`, `delete`, `sub`, `unsub`, `list(pattern, { limit, cursor })` ([listing](#listing)), `onDisconnect(path)` ([on-disconnect writes](#on-disconnect-writes)) and the general `request(op, path, { rev, value })`. Each returns the reply (`{ value, rev, unchanged?, path? }`) or rejects with a `RequestError` whose `code` is the protocol error code. Requests are pipelined and matched by id. `on('update', …)` receives subscription updates, `on('end', …)` subscriptions that ended, and `on('close', …)` connection loss, which also rejects pending requests. `register(pattern, handler)` and `unregister(pattern)` make the client a [client handler](#client-handlers).
 
 ```ts
-import { TcpClient, WebSocketClient } from '@records/client'
+import { TcpClient, WebSocketClient } from '@deadbeef84/vaxel-client'
 
 const ws = await WebSocketClient.connect({ url: 'ws://localhost:3000/ws', encoding: 'msgpack', token: 'secret' })
 const tcp = await TcpClient.connect({ port: 4000, token: 'secret' })
@@ -471,12 +471,16 @@ npm publish --workspaces --access public --dry-run   # drop --dry-run to publish
 
 Packing or publishing a package also rebuilds it. The packages depend on each other by exact version, so bump those together.
 
-Each package exports `dist/`, and its source under the `@records/source` condition. The npm scripts, `tsconfig.json` and Vite set that condition, so development always uses the source. **When running a file yourself, pass it too**, or the packages it imports come from `dist/`, which may be missing or out of date:
+Each package exports `dist/`, and its source under the `@deadbeef84/vaxel-source` condition. The npm scripts, `tsconfig.json` and Vite set that condition, so development always uses the source. **When running a file yourself, pass it too**, or the packages it imports come from `dist/`, which may be missing or out of date:
 
 ```bash
-node --conditions=@records/source packages/server/examples/basic.ts
+node --conditions=@deadbeef84/vaxel-source packages/server/examples/basic.ts
 ```
 
 ## Not yet
 
 Token refresh on long-lived sockets, listing and querying collections, `POST` to create records under a collection, and automatic reconnect and resubscribe in the clients.
+
+## License
+
+[MIT](LICENSE)

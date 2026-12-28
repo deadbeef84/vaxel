@@ -73,7 +73,7 @@ export function App() {
   return (
     <ConnectionContext.Provider value={connection}>
       <header className="topbar">
-        <span className="brand">Records</span>
+        <span className="brand">Växel</span>
         <nav>
           <a className={view === 'records' ? 'active' : ''} href={href({ view: 'records', path: null })}>
             Records

@@ -12,7 +12,7 @@ import {
   recordKey,
   UnauthorizedError,
   type ListPage,
-} from '@records/protocol'
+} from '@deadbeef84/vaxel-protocol'
 import { Hub, type Subscriber, type Target } from './hub.ts'
 import { createHttpHandler } from './http.ts'
 import { Inspection } from './inspect.ts'

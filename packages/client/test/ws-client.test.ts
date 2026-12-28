@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
-import { bearerAuth, createServer, memoryRecordHandler } from '@records/server'
+import { bearerAuth, createServer, memoryRecordHandler } from '@deadbeef84/vaxel-server'
 import { RequestError, TcpClient, WebSocketClient, type Update } from '../src/index.ts'
 
 const server = createServer().route('/users/:id', memoryRecordHandler())

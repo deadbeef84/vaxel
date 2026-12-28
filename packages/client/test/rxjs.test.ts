@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import * as rxjs from 'rxjs'
-import { createServer } from '@records/server'
+import { createServer } from '@deadbeef84/vaxel-server'
 import { RequestError, TcpClient, WebSocketClient, type Update } from '../src/index.ts'
 import { createRxJSHandler } from '../src/rxjs.ts'
 

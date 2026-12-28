@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { TcpClient, WebSocketClient, type BaseClient, type ClientRecordHandler, type End, type Update } from '@records/client'
-import { recordKey } from '@records/protocol'
+import { TcpClient, WebSocketClient, type BaseClient, type ClientRecordHandler, type End, type Update } from '@deadbeef84/vaxel-client'
+import { recordKey } from '@deadbeef84/vaxel-protocol'
 import { bearerAuth, createServer, memoryRecordHandler, type Entry, type RecordHandler } from '../src/index.ts'
 import { tick } from './helpers.ts'
 

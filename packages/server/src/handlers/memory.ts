@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { ConflictError } from '@records/protocol'
+import { ConflictError } from '@deadbeef84/vaxel-protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
 import { listByPath } from './list.ts'
 import { keepQuery } from './query.ts'

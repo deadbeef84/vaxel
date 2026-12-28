@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import net from 'node:net'
 import { after, before, test } from 'node:test'
-import { RequestError, TcpClient } from '@records/client'
+import { RequestError, TcpClient } from '@deadbeef84/vaxel-client'
 import { bearerAuth, createServer, memoryRecordHandler, type Update } from '../src/index.ts'
-import { AUTH, encodeFrame, ERROR, FrameDecoder, GET, PUT, REPLY } from '@records/protocol'
+import { AUTH, encodeFrame, ERROR, FrameDecoder, GET, PUT, REPLY } from '@deadbeef84/vaxel-protocol'
 import { Client, start, tick } from './helpers.ts'
 
 const server = createServer({ bodyLimit: 1024 }).route('/users/:id', memoryRecordHandler())

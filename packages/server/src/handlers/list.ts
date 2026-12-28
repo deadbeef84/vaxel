@@ -1,4 +1,4 @@
-import { compilePattern } from '@records/protocol'
+import { compilePattern } from '@deadbeef84/vaxel-protocol'
 import type { ListOptions, ListPage } from '../types.ts'
 
 /**

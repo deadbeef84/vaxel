@@ -9,7 +9,7 @@ import {
   clientMessageFromWire,
   UnauthorizedError,
   type Message,
-} from '@records/protocol'
+} from '@deadbeef84/vaxel-protocol'
 import { corkPerTick } from './cork.ts'
 import type { RecordServer } from './server.ts'
 import { errorReply, Session } from './session.ts'

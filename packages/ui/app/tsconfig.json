@@ -3,7 +3,7 @@
     "target": "es2022",
     "module": "esnext",
     "moduleResolution": "bundler",
-    "customConditions": ["@records/source"],
+    "customConditions": ["@deadbeef84/vaxel-source"],
     "jsx": "react-jsx",
     "lib": ["es2024", "dom", "dom.iterable"],
     "strict": true,
@@ -12,7 +12,7 @@
     "verbatimModuleSyntax": true,
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true,
-    // vite/client types the CSS import; node because @records/protocol's TCP framing
+    // vite/client types the CSS import; node because @deadbeef84/vaxel-protocol's TCP framing
     // (never run in the browser) mentions Buffer.
     "types": ["vite/client", "node"]
   },

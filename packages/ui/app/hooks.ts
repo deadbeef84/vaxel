@@ -87,7 +87,7 @@ export function useRoute(): Route {
 /** Remembered in this browser; `session` ones only until the tab closes. */
 export function load<T>(key: string, fallback: T, session = false): T {
   try {
-    const raw = (session ? sessionStorage : localStorage).getItem(`records-ui:${key}`)
+    const raw = (session ? sessionStorage : localStorage).getItem(`vaxel-ui:${key}`)
     return raw === null ? fallback : (JSON.parse(raw) as T)
   } catch {
     return fallback
@@ -97,7 +97,7 @@ export function load<T>(key: string, fallback: T, session = false): T {
 export function save(key: string, value: unknown, session = false): void {
   try {
     const storage = session ? sessionStorage : localStorage
-    storage.setItem(`records-ui:${key}`, JSON.stringify(value))
+    storage.setItem(`vaxel-ui:${key}`, JSON.stringify(value))
   } catch {
     // Private mode or storage disabled: settings just aren't remembered.
   }

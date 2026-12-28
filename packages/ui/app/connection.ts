@@ -1,4 +1,4 @@
-import { RequestError, WebSocketClient, type End, type Update } from '@records/client/ws'
+import { RequestError, WebSocketClient, type End, type Update } from '@deadbeef84/vaxel-client/ws'
 
 export interface Settings {
   url: string

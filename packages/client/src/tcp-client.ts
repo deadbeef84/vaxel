@@ -1,6 +1,6 @@
 import { once } from 'node:events'
 import net from 'node:net'
-import { AUTH, encodeFrame, FrameDecoder, fromWire, toClientWire, type ClientMessage } from '@records/protocol'
+import { AUTH, encodeFrame, FrameDecoder, fromWire, toClientWire, type ClientMessage } from '@deadbeef84/vaxel-protocol'
 import { BaseClient } from './base.ts'
 
 export interface TcpClientOptions {

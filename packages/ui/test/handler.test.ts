@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { after, before, test } from 'node:test'
-import { createServer } from '@records/server'
+import { createServer } from '@deadbeef84/vaxel-server'
 import { createUiHandler, mountUi } from '../src/index.ts'
 
 // Needs the built app: `npm test` here builds it first.

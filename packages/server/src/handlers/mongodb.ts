@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { ChangeStream, ChangeStreamDocument, ClientBulkWriteModel, ClientBulkWriteResult, Collection, Document, ResumeToken } from 'mongodb'
-import { BadRequestError, ConflictError, RecordError } from '@records/protocol'
+import { BadRequestError, ConflictError, RecordError } from '@deadbeef84/vaxel-protocol'
 import type { Context, Entry, RecordHandler } from '../types.ts'
 import { batched } from './batched.ts'
 import { listByPath } from './list.ts'

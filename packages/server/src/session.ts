@@ -12,7 +12,7 @@ import {
   type Reply,
   type Request,
   type Rev,
-} from '@records/protocol'
+} from '@deadbeef84/vaxel-protocol'
 import type { Subscriber } from './hub.ts'
 import { normalizeUrl } from './path.ts'
 import type { RecordServer } from './server.ts'

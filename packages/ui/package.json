@@ -1,16 +1,17 @@
 {
-  "name": "@records/ui",
+  "name": "@deadbeef84/vaxel-ui",
   "version": "0.1.0",
-  "description": "Web UI for @records/server: browse and edit records, and watch patterns and sessions",
+  "description": "Web UI for @deadbeef84/vaxel-server: browse and edit records, and watch patterns and sessions",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {
-      "@records/source": "./src/index.ts",
+      "@deadbeef84/vaxel-source": "./src/index.ts",
       "default": "./dist/index.js"
     }
   },
   "bin": {
-    "records-ui": "dist/cli.js"
+    "vaxel-ui": "dist/cli.js"
   },
   "files": [
     "dist"
@@ -25,20 +26,20 @@
     "prepack": "npm run build",
     "start": "node src/cli.ts",
     "typecheck": "tsc --noEmit -p app",
-    "demo": "node --conditions=@records/source examples/demo.ts",
-    "test": "npm run build:app -- --logLevel error && node --conditions=@records/source --test test/*.test.ts"
+    "demo": "node --conditions=@deadbeef84/vaxel-source examples/demo.ts",
+    "test": "npm run build:app -- --logLevel error && node --conditions=@deadbeef84/vaxel-source --test test/*.test.ts"
   },
   "peerDependencies": {
-    "@records/server": "0.1.0"
+    "@deadbeef84/vaxel-server": "0.1.0"
   },
   "peerDependenciesMeta": {
-    "@records/server": {
+    "@deadbeef84/vaxel-server": {
       "optional": true
     }
   },
   "devDependencies": {
-    "@records/client": "0.1.0",
-    "@records/server": "0.1.0",
+    "@deadbeef84/vaxel-client": "0.1.0",
+    "@deadbeef84/vaxel-server": "0.1.0",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.0",

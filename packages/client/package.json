@@ -1,19 +1,20 @@
 {
-  "name": "@records/client",
+  "name": "@deadbeef84/vaxel-client",
   "version": "0.1.0",
-  "description": "Clients for @records/server: TCP (Node) and WebSocket (browsers and Node)",
+  "description": "Clients for @deadbeef84/vaxel-server: TCP (Node) and WebSocket (browsers and Node)",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {
-      "@records/source": "./src/index.ts",
+      "@deadbeef84/vaxel-source": "./src/index.ts",
       "default": "./dist/index.js"
     },
     "./ws": {
-      "@records/source": "./src/ws.ts",
+      "@deadbeef84/vaxel-source": "./src/ws.ts",
       "default": "./dist/ws.js"
     },
     "./rxjs": {
-      "@records/source": "./src/rxjs.ts",
+      "@deadbeef84/vaxel-source": "./src/rxjs.ts",
       "default": "./dist/rxjs.js"
     }
   },
@@ -26,10 +27,10 @@
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "prepack": "npm run build",
-    "test": "node --conditions=@records/source --test test/*.test.ts"
+    "test": "node --conditions=@deadbeef84/vaxel-source --test test/*.test.ts"
   },
   "dependencies": {
-    "@records/protocol": "0.1.0"
+    "@deadbeef84/vaxel-protocol": "0.1.0"
   },
   "peerDependencies": {
     "rxjs": "^7.8.0"
@@ -40,7 +41,7 @@
     }
   },
   "devDependencies": {
-    "@records/server": "0.1.0",
+    "@deadbeef84/vaxel-server": "0.1.0",
     "rxjs": "^7.8.2"
   }
 }

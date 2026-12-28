@@ -1,11 +1,12 @@
 {
-  "name": "@records/protocol",
+  "name": "@deadbeef84/vaxel-protocol",
   "version": "0.1.0",
-  "description": "Wire protocol shared by @records/server and @records/client: message types, error codes, MessagePack codec and TCP framing",
+  "description": "Wire protocol shared by @deadbeef84/vaxel-server and @deadbeef84/vaxel-client: message types, error codes, MessagePack codec and TCP framing",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {
-      "@records/source": "./src/index.ts",
+      "@deadbeef84/vaxel-source": "./src/index.ts",
       "default": "./dist/index.js"
     }
   },
@@ -18,7 +19,7 @@
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "prepack": "npm run build",
-    "test": "node --conditions=@records/source --test test/*.test.ts"
+    "test": "node --conditions=@deadbeef84/vaxel-source --test test/*.test.ts"
   },
   "dependencies": {
     "msgpackr": "^1.12.1"

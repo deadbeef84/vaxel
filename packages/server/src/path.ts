@@ -1,5 +1,5 @@
 import { parse } from 'node:querystring'
-import { recordKey } from '@records/protocol'
+import { recordKey } from '@deadbeef84/vaxel-protocol'
 
 // Characters encodeURIComponent leaves as-is, plus '/'.
 const CANONICAL = /^[A-Za-z0-9\-_.!~*'()/]*$/

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Serve the records UI on its own, pointed at a record server:
+// Serve the Växel UI on its own, pointed at a record server:
 //
-//   records-ui [--server ws://localhost:3000/ws] [--port 4000] [--host 127.0.0.1]
+//   vaxel-ui [--server ws://localhost:3000/ws] [--port 4000] [--host 127.0.0.1]
 
 import http from 'node:http'
 import { parseArgs } from 'node:util'
@@ -18,5 +18,5 @@ const { values } = parseArgs({
 const server = http.createServer(createUiHandler({ wsUrl: values.server }))
 server.listen(Number(values.port), values.host, () => {
   const address = server.address() as { port: number }
-  console.log(`Records UI on http://${values.host}:${address.port}/, connecting to ${values.server}`)
+  console.log(`Växel UI on http://${values.host}:${address.port}/, connecting to ${values.server}`)
 })

@@ -2,12 +2,12 @@
 // benchmark server over TCP and serves `/remote/:id` from a Map. Runs in its
 // own process so it doesn't share CPU with the load generator.
 //
-//   node --conditions=@records/source bench/provider.ts --port <tcp port>
+//   node --conditions=@deadbeef84/vaxel-source bench/provider.ts --port <tcp port>
 //
 // Prints `{"ready":true}` on stdout once registered.
 
 import { parseArgs } from 'node:util'
-import { TcpClient, type Entry } from '@records/client'
+import { TcpClient, type Entry } from '@deadbeef84/vaxel-client'
 
 const { values } = parseArgs({ options: { port: { type: 'string' } } })
 

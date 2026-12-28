@@ -2,7 +2,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs'
 import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http'
 import { extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { RecordServer } from '@records/server'
+import type { RecordServer } from '@deadbeef84/vaxel-server'
 
 /** The built app (`npm run build:ui`). The path is the same from src/ and from dist/. */
 export const distDir = fileURLToPath(new URL('../dist/app/', import.meta.url))
@@ -28,11 +28,11 @@ const TYPES: Record<string, string> = {
  * A request listener serving the UI: the built app, plus `config.json`
  * telling it which WebSocket to connect to. It works at any path, since the
  * app uses relative URLs; mount it under a prefix with `server.mount()` or
- * serve it on its own (see `records-ui`).
+ * serve it on its own (see `vaxel-ui`).
  */
 export function createUiHandler(options: UiHandlerOptions = {}): RequestListener {
   if (!existsSync(join(distDir, 'index.html'))) {
-    throw new Error(`@records/ui isn't built: run \`npm run build:ui\` (looked in ${distDir})`)
+    throw new Error(`@deadbeef84/vaxel-ui isn't built: run \`npm run build:ui\` (looked in ${distDir})`)
   }
   const config = JSON.stringify(options.wsUrl ? { wsUrl: options.wsUrl } : { wsPath: options.wsPath ?? '/ws' })
 

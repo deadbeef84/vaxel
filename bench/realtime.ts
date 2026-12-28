@@ -20,8 +20,8 @@ import type { Duplex } from 'node:stream'
 import { parseArgs } from 'node:util'
 import { MongoClient, type Collection } from 'mongodb'
 import { WebSocket } from 'ws'
-import { TcpClient } from '@records/client'
-import { decode, encode, fromWire, OP_CODES, WS_SUBPROTOCOL, type RequestOp } from '@records/protocol'
+import { TcpClient } from '@deadbeef84/vaxel-client'
+import { decode, encode, fromWire, OP_CODES, WS_SUBPROTOCOL, type RequestOp } from '@deadbeef84/vaxel-protocol'
 import {
   corkPerTick,
   couchBenchDb,

@@ -1,15 +1,16 @@
 {
-  "name": "@records/server",
+  "name": "@deadbeef84/vaxel-server",
   "version": "0.1.0",
   "description": "Real-time record server: path-routed records with pluggable storage and subscriptions over HTTP, WebSocket and TCP",
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": {
-      "@records/source": "./src/index.ts",
+      "@deadbeef84/vaxel-source": "./src/index.ts",
       "default": "./dist/index.js"
     },
     "./mongodb": {
-      "@records/source": "./src/handlers/mongodb.ts",
+      "@deadbeef84/vaxel-source": "./src/handlers/mongodb.ts",
       "default": "./dist/handlers/mongodb.js"
     }
   },
@@ -22,11 +23,11 @@
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "prepack": "npm run build",
-    "test": "node --conditions=@records/source --test test/*.test.ts",
-    "example": "node --conditions=@records/source examples/basic.ts"
+    "test": "node --conditions=@deadbeef84/vaxel-source --test test/*.test.ts",
+    "example": "node --conditions=@deadbeef84/vaxel-source examples/basic.ts"
   },
   "dependencies": {
-    "@records/protocol": "0.1.0",
+    "@deadbeef84/vaxel-protocol": "0.1.0",
     "find-my-way": "^9.10.2",
     "ws": "^8.23.1"
   },
@@ -39,7 +40,7 @@
     }
   },
   "devDependencies": {
-    "@records/client": "0.1.0",
+    "@deadbeef84/vaxel-client": "0.1.0",
     "mongodb": "7.9.0"
   }
 }

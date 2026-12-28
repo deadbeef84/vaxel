@@ -17,8 +17,8 @@ export {
   toRecordError,
   UnauthorizedError,
   UnavailableError,
-} from '@records/protocol'
-export type { Call, CallOp, Change, End, ErrorReply, Message, Reply, Request, RequestOp, Result } from '@records/protocol'
+} from '@deadbeef84/vaxel-protocol'
+export type { Call, CallOp, Change, End, ErrorReply, Message, Reply, Request, RequestOp, Result } from '@deadbeef84/vaxel-protocol'
 export type * from './types.ts'
 export { bearerAuth, type BearerAuthOptions } from './auth/bearer.ts'
 export { memoryRecordHandler, MemoryStore, type MemoryRecordHandler, type MemoryRecordHandlerOptions } from './handlers/memory.ts'

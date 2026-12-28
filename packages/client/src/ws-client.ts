@@ -1,4 +1,4 @@
-import { decode, encode, fromWire, toClientWire, WS_SUBPROTOCOL, type ClientMessage, type Message } from '@records/protocol'
+import { decode, encode, fromWire, toClientWire, WS_SUBPROTOCOL, type ClientMessage, type Message } from '@deadbeef84/vaxel-protocol'
 import { BaseClient } from './base.ts'
 
 export interface WebSocketClientOptions {

@@ -1,7 +1,7 @@
 // Standalone server used by the load benchmarks. Runs in its own process so
 // the load generator doesn't compete with it for the event loop.
 //
-//   node --conditions=@records/source bench/server.ts [--auth] [--port 0] [--couchdb <database url>] [--mongodb <url> --mongodb-db <name>]
+//   node --conditions=@deadbeef84/vaxel-source bench/server.ts [--auth] [--port 0] [--couchdb <database url>] [--mongodb <url> --mongodb-db <name>]
 //
 // Prints `{"port":<n>,"tcpPort":<n>}` on stdout once listening.
 
@@ -10,9 +10,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
-import { bearerAuth, couchdbRecordHandler, createServer, memoryRecordHandler, sqliteRecordHandler } from '@records/server'
+import { bearerAuth, couchdbRecordHandler, createServer, memoryRecordHandler, sqliteRecordHandler } from '@deadbeef84/vaxel-server'
 import { MongoClient } from 'mongodb'
-import { mongodbRecordHandler } from '@records/server/mongodb'
+import { mongodbRecordHandler } from '@deadbeef84/vaxel-server/mongodb'
 import { couchFetch } from './lib.ts'
 
 const { values } = parseArgs({

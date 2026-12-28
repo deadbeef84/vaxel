@@ -8,5 +8,5 @@ export {
   MethodNotAllowedError,
   NotFoundError,
   RecordError,
-} from '@records/protocol'
-export type { End, Entry, ListPage, Message, Reply, RequestOp, Rev, Update } from '@records/protocol'
+} from '@deadbeef84/vaxel-protocol'
+export type { End, Entry, ListPage, Message, Reply, RequestOp, Rev, Update } from '@deadbeef84/vaxel-protocol'

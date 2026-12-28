@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { after, before, test } from 'node:test'
-import { TcpClient, WebSocketClient, type RequestError } from '@records/client'
+import { TcpClient, WebSocketClient, type RequestError } from '@deadbeef84/vaxel-client'
 import { bearerAuth, createServer, memoryRecordHandler, sqliteRecordHandler, type RecordHandler } from '../src/index.ts'
 
 const db = new DatabaseSync(':memory:')
