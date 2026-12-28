@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from 'vite'
+import { defaultClientConditions, defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 
 /**
@@ -19,6 +19,8 @@ export default defineConfig({
   root: 'app',
   // Relative asset URLs, so the build works under any mount path (e.g. /_ui/).
   base: './',
+  // Bundle the @records packages from source, so they needn't be built first.
+  resolve: { conditions: ['@records/source', ...defaultClientConditions] },
   plugins: [react(), devConfig()],
-  build: { outDir: '../dist', emptyOutDir: true },
+  build: { outDir: '../dist/app', emptyOutDir: true },
 })

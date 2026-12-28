@@ -4,21 +4,37 @@
   "description": "Web UI for @records/server: browse and edit records, and watch patterns and sessions",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "@records/source": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
   },
   "bin": {
-    "records-ui": "./src/cli.ts"
+    "records-ui": "dist/cli.js"
   },
+  "files": [
+    "dist"
+  ],
   "engines": {
     "node": ">=24"
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && npm run build:app",
+    "build:app": "vite build",
+    "prepack": "npm run build",
     "start": "node src/cli.ts",
     "typecheck": "tsc --noEmit -p app",
-    "demo": "node examples/demo.ts",
-    "test": "vite build --logLevel error && node --test test/*.test.ts"
+    "demo": "node --conditions=@records/source examples/demo.ts",
+    "test": "npm run build:app -- --logLevel error && node --conditions=@records/source --test test/*.test.ts"
+  },
+  "peerDependencies": {
+    "@records/server": "0.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@records/server": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@records/client": "0.1.0",

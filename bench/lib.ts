@@ -37,9 +37,9 @@ export interface ChildProcess {
   close(): Promise<void>
 }
 
-/** Run a script from bench/ in a child process and wait for the JSON line it prints when ready. */
+/** Run a script from bench/ in a child process (with this one's Node flags) and wait for the JSON line it prints when ready. */
 async function spawnScript<T>(script: string, args: string[]): Promise<ChildProcess & { ready: T }> {
-  const child = spawn(process.execPath, [new URL(script, import.meta.url).pathname, ...args], {
+  const child = spawn(process.execPath, [...process.execArgv, new URL(script, import.meta.url).pathname, ...args], {
     stdio: ['ignore', 'pipe', 'inherit'],
   })
   const lines = createInterface({ input: child.stdout })

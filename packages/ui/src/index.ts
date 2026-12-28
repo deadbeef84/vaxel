@@ -4,8 +4,8 @@ import { extname, join, normalize, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { RecordServer } from '@records/server'
 
-/** The built app (`npm run build -w @records/ui`). */
-export const distDir = fileURLToPath(new URL('../dist/', import.meta.url))
+/** The built app (`npm run build:ui`). The path is the same from src/ and from dist/. */
+export const distDir = fileURLToPath(new URL('../dist/app/', import.meta.url))
 
 export interface UiHandlerOptions {
   /** Full WebSocket URL the app connects to, e.g. `ws://localhost:3000/ws`. */
@@ -32,7 +32,7 @@ const TYPES: Record<string, string> = {
  */
 export function createUiHandler(options: UiHandlerOptions = {}): RequestListener {
   if (!existsSync(join(distDir, 'index.html'))) {
-    throw new Error(`@records/ui isn't built: run \`npm run build -w @records/ui\` (looked in ${distDir})`)
+    throw new Error(`@records/ui isn't built: run \`npm run build:ui\` (looked in ${distDir})`)
   }
   const config = JSON.stringify(options.wsUrl ? { wsUrl: options.wsUrl } : { wsPath: options.wsPath ?? '/ws' })
 

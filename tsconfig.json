@@ -3,6 +3,8 @@
     "target": "es2024",
     "module": "nodenext",
     "moduleResolution": "nodenext",
+    // Resolve the @records packages to their source instead of dist/.
+    "customConditions": ["@records/source"],
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,

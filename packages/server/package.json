@@ -4,15 +4,26 @@
   "description": "Real-time record server: path-routed records with pluggable storage and subscriptions over HTTP, WebSocket and TCP",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./mongodb": "./src/handlers/mongodb.ts"
+    ".": {
+      "@records/source": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./mongodb": {
+      "@records/source": "./src/handlers/mongodb.ts",
+      "default": "./dist/handlers/mongodb.js"
+    }
   },
+  "files": [
+    "dist"
+  ],
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test test/*.test.ts",
-    "example": "node examples/basic.ts"
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "node --conditions=@records/source --test test/*.test.ts",
+    "example": "node --conditions=@records/source examples/basic.ts"
   },
   "dependencies": {
     "@records/protocol": "0.1.0",

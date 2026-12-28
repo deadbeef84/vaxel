@@ -1,6 +1,6 @@
 // In-process micro benchmarks of the server's hot paths (no network).
 //
-//   node bench/micro.ts [--filter <regex>]
+//   npm run bench:micro -- [--filter <regex>]
 
 import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'

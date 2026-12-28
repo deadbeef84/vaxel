@@ -1,0 +1,14 @@
+{
+  // Shared by each package's tsconfig.build.json, which compiles its src/ to dist/.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "${configDir}/src",
+    "outDir": "${configDir}/dist",
+    "declaration": true,
+    "rewriteRelativeImportExtensions": true,
+    // Use the other packages' built declarations, as their consumers will.
+    "customConditions": []
+  },
+  "include": ["${configDir}/src"]
+}

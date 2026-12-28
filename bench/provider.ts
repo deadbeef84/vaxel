@@ -2,7 +2,7 @@
 // benchmark server over TCP and serves `/remote/:id` from a Map. Runs in its
 // own process so it doesn't share CPU with the load generator.
 //
-//   node bench/provider.ts --port <tcp port>
+//   node --conditions=@records/source bench/provider.ts --port <tcp port>
 //
 // Prints `{"ready":true}` on stdout once registered.
 

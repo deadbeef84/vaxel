@@ -11,7 +11,7 @@
 //   the database, and how long they take to reach subscribers through the
 //   handler's watch (CouchDB's _changes feed, a MongoDB change stream).
 //
-//   node bench/realtime.ts [--transport ws,ws-msgpack,tcp] [--duration 5] [--connections 50] [--depth 10]
+//   npm run bench:realtime -- [--transport ws,ws-msgpack,tcp] [--duration 5] [--connections 50] [--depth 10]
 //                          [--subscribers 1,100,1000] [--rate 100] [--filter <regex>]
 
 import { once } from 'node:events'

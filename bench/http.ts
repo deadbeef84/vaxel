@@ -1,6 +1,6 @@
 // HTTP load benchmark with autocannon against a server in a child process.
 //
-//   node bench/http.ts [--duration 5] [--connections 50] [--pipelining 1] [--filter <regex>]
+//   npm run bench:http -- [--duration 5] [--connections 50] [--pipelining 1] [--filter <regex>]
 
 import type { EventEmitter } from 'node:events'
 import { parseArgs } from 'node:util'

@@ -29,7 +29,7 @@ An npm workspace with four packages:
 | [`@records/protocol`](packages/protocol) | What both sides share: message types, error classes and codes, the MessagePack encoding and TCP framing. |
 | [`@records/ui`](packages/ui) | A [web UI](#web-ui) (React, built with Vite) for browsing and editing records and watching patterns and sessions, mountable on the server or standalone. |
 
-The packages are TypeScript source, run directly by Node's type stripping, with no build step (except the web UI's browser app). Benchmarks live in [`bench/`](bench) at the root.
+The packages are TypeScript source, run directly by Node's type stripping, so development needs no build step (except for the web UI's browser app). For npm they are compiled to JavaScript, see [Publishing](#publishing). Benchmarks live in [`bench/`](bench) at the root.
 
 Requires Node 24+ (native TypeScript, `node:sqlite`). Routing uses [`find-my-way`](https://github.com/delvedor/find-my-way); the WebSocket transport uses [`ws`](https://github.com/websockets/ws); the TCP protocol encodes with [`msgpackr`](https://github.com/kriszyp/msgpackr).
 
@@ -39,6 +39,7 @@ npm test             # every package's tests
 npm run typecheck    # tsc --noEmit over all packages and bench/
 npm run example      # packages/server/examples/basic.ts on :3000
 npm run build:ui     # build the web UI's browser app
+npm run build        # compile every package into its dist/, for npm
 ```
 
 ## Records and revs
@@ -450,15 +451,32 @@ With `COUCHDB_URL` (e.g. `http://admin:password@127.0.0.1:5984`) or `MONGODB_URL
 Options (all optional):
 
 ```bash
-node bench/micro.ts --filter hub
-node bench/http.ts --duration 10 --connections 100 --pipelining 1 --filter sqlite
-node bench/realtime.ts --transport ws,ws-msgpack,tcp --duration 10 --connections 50 --depth 10 --subscribers 1,100,1000 --rate 100 --filter fan-out
+npm run bench:micro -- --filter hub
+npm run bench:http -- --duration 10 --connections 100 --pipelining 1 --filter sqlite
+npm run bench:realtime -- --transport ws,ws-msgpack,tcp --duration 10 --connections 50 --depth 10 --subscribers 1,100,1000 --rate 100 --filter fan-out
 ```
 
 Both benchmark clients batch the requests they send in the same tick (`TcpClient` does this itself; the WebSocket bench client corks its socket), because unbatched writes make the load generator the bottleneck long before the server.
 
 Caveat: each load generator is a single Node process. At high request rates or with many subscribers, it can saturate before the server does. The `server cpu` and `client cpu` columns in `bench/realtime.ts` show this: a value near 100% means that process is the bottleneck (a value slightly over 100% comes from Node's helper threads).
 
+## Publishing
+
+Node doesn't strip types inside `node_modules`, so the published packages contain JavaScript and type declarations, which `npm run build` writes to each package's `dist/`:
+
+```bash
+npm run build
+npm publish --workspaces --access public --dry-run   # drop --dry-run to publish
+```
+
+Packing or publishing a package also rebuilds it. The packages depend on each other by exact version, so bump those together.
+
+Each package exports `dist/`, and its source under the `@records/source` condition. The npm scripts, `tsconfig.json` and Vite set that condition, so development always uses the source. **When running a file yourself, pass it too**, or the packages it imports come from `dist/`, which may be missing or out of date:
+
+```bash
+node --conditions=@records/source packages/server/examples/basic.ts
+```
+
 ## Not yet
 
-Token refresh on long-lived sockets, listing and querying collections, `POST` to create records under a collection, automatic reconnect and resubscribe in the clients, and a build step to publish the packages as JavaScript.
+Token refresh on long-lived sockets, listing and querying collections, `POST` to create records under a collection, and automatic reconnect and resubscribe in the clients.

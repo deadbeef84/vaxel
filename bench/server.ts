@@ -1,7 +1,7 @@
 // Standalone server used by the load benchmarks. Runs in its own process so
 // the load generator doesn't compete with it for the event loop.
 //
-//   node bench/server.ts [--auth] [--port 0] [--couchdb <database url>] [--mongodb <url> --mongodb-db <name>]
+//   node --conditions=@records/source bench/server.ts [--auth] [--port 0] [--couchdb <database url>] [--mongodb <url> --mongodb-db <name>]
 //
 // Prints `{"port":<n>,"tcpPort":<n>}` on stdout once listening.
 

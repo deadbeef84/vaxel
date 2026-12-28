@@ -4,15 +4,29 @@
   "description": "Clients for @records/server: TCP (Node) and WebSocket (browsers and Node)",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./ws": "./src/ws.ts",
-    "./rxjs": "./src/rxjs.ts"
+    ".": {
+      "@records/source": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./ws": {
+      "@records/source": "./src/ws.ts",
+      "default": "./dist/ws.js"
+    },
+    "./rxjs": {
+      "@records/source": "./src/rxjs.ts",
+      "default": "./dist/rxjs.js"
+    }
   },
+  "files": [
+    "dist"
+  ],
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test test/*.test.ts"
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "node --conditions=@records/source --test test/*.test.ts"
   },
   "dependencies": {
     "@records/protocol": "0.1.0"
